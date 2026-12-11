@@ -1,5 +1,5 @@
 {
-  "date": "17:10:34 UTC",
+  "date": "17:10:48 UTC",
   "jeu": "demo",
   "note": "Profils d'IA entraînés par web_ai (équilibre / plaisir de jeu). Gènes 0..1.",
   "profils": {
@@ -36,12 +36,12 @@
       "science": 0.104
     },
     "prudent": {
-      "agressivite": 0.081,
-      "commerce": 0.384,
-      "economie": 0.772,
-      "expansion": 0.379,
-      "prudence": 0.708,
-      "science": 0.45
+      "agressivite": 0.397,
+      "commerce": 0.262,
+      "economie": 0.41,
+      "expansion": 0.341,
+      "prudence": 0.781,
+      "science": 0.558
     },
     "savant": {
       "agressivite": 0.286,
@@ -53,11 +53,11 @@
     }
   },
   "victoires": {
-    "batisseur": 9,
-    "colon": 63,
-    "conquerant": 21,
-    "marchand": 49,
-    "prudent": 8,
-    "savant": 10
+    "batisseur": 12,
+    "colon": 70,
+    "conquerant": 24,
+    "marchand": 61,
+    "prudent": 9,
+    "savant": 16
   }
 }
