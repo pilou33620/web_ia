@@ -1,0 +1,63 @@
+{
+  "date": "17:10:34 UTC",
+  "jeu": "demo",
+  "note": "Profils d'IA entraînés par web_ai (équilibre / plaisir de jeu). Gènes 0..1.",
+  "profils": {
+    "batisseur": {
+      "agressivite": 0.357,
+      "commerce": 0.539,
+      "economie": 0.75,
+      "expansion": 0.381,
+      "prudence": 0.648,
+      "science": 0.313
+    },
+    "colon": {
+      "agressivite": 0.336,
+      "commerce": 0.402,
+      "economie": 0.593,
+      "expansion": 0.795,
+      "prudence": 0.517,
+      "science": 0.448
+    },
+    "conquerant": {
+      "agressivite": 0.904,
+      "commerce": 0.071,
+      "economie": 0.208,
+      "expansion": 0.715,
+      "prudence": 0.269,
+      "science": 0.128
+    },
+    "marchand": {
+      "agressivite": 0.025,
+      "commerce": 0.914,
+      "economie": 0.574,
+      "expansion": 0.41,
+      "prudence": 0.588,
+      "science": 0.104
+    },
+    "prudent": {
+      "agressivite": 0.081,
+      "commerce": 0.384,
+      "economie": 0.772,
+      "expansion": 0.379,
+      "prudence": 0.708,
+      "science": 0.45
+    },
+    "savant": {
+      "agressivite": 0.286,
+      "commerce": 0.632,
+      "economie": 0.527,
+      "expansion": 0.593,
+      "prudence": 0.845,
+      "science": 0.854
+    }
+  },
+  "victoires": {
+    "batisseur": 9,
+    "colon": 63,
+    "conquerant": 21,
+    "marchand": 49,
+    "prudent": 8,
+    "savant": 10
+  }
+}

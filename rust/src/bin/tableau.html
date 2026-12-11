@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>web_ai — entraînement</title>
+<style>
+  body { margin:0; font:14px/1.4 system-ui,-apple-system,sans-serif; background:#10161c; color:#e6edf3; }
+  header { padding:10px 14px; background:#18212a; border-bottom:1px solid #2a3642; display:flex; gap:18px; flex-wrap:wrap; align-items:baseline; }
+  h1 { font-size:17px; margin:0; } .g { color:#8b9aa8; } .ok { color:#6fdc8c; } .non { color:#ff8b8b; }
+  section { padding:10px 14px; }
+  h2 { font-size:15px; margin:14px 0 6px; }
+  .grille { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:10px; }
+  .carte { background:#18212a; border:1px solid #2a3642; border-radius:8px; padding:10px; }
+  .carte.courante { border-color:#5fb3ff; }
+  canvas { width:100%; height:90px; display:block; }
+  .gene { display:flex; align-items:center; gap:6px; font-size:12px; }
+  .gene span:first-child { width:80px; color:#8b9aa8; }
+  .piste { position:relative; flex:1; height:8px; background:#22303c; border-radius:4px; }
+  .piste i { position:absolute; top:0; height:8px; background:#9b8cff; border-radius:4px; }
+  .piste b { position:absolute; top:-3px; width:2px; height:14px; background:#fff8; }
+  #journal { font-size:12px; color:#8b9aa8; max-height:200px; overflow:auto; }
+</style>
+</head>
+<body>
+<header><h1>🧬 web_ai — entraînement des IA</h1><span id="resume" class="g">connexion…</span></header>
+<section id="jeux"></section>
+<section><h2>Journal</h2><div id="journal"></div></section>
+<script>
+const $ = (id) => document.getElementById(id);
+function courbe(cv, hist) {
+  const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight; cv.width = W * dpr; cv.height = H * dpr;
+  const c = cv.getContext('2d'); c.scale(dpr, dpr);
+  if (!hist.length) return;
+  const vals = hist.flatMap((h) => [h.meilleur, h.moyenne]), lo = Math.min(...vals), hi = Math.max(...vals) + 1e-6;
+  const xy = (i, v) => [8 + (W - 16) * (hist.length > 1 ? i / (hist.length - 1) : 0.5), H - 8 - (H - 16) * (v - lo) / (hi - lo)];
+  for (const [k, coul] of [['moyenne', '#5fb3ff88'], ['meilleur', '#6fdc8c']]) {
+    c.strokeStyle = coul; c.lineWidth = 2; c.beginPath();
+    hist.forEach((h, i) => { const [x, y] = xy(i, h[k]); i ? c.lineTo(x, y) : c.moveTo(x, y); }); c.stroke();
+  }
+}
+async function rafraichir() {
+  try {
+    const e = await (await fetch('/etat')).json();
+    $('resume').innerHTML = `${e.coeurs} cœurs · <b>${e.parties}</b> parties jouées · <span class="${e.erreurs ? 'non' : 'g'}">${e.erreurs} erreur(s)</span> · départ ${e.debut}`;
+    let h = '';
+    for (const [jeu, f] of Object.entries(e.jeux || {})) {
+      const total = Object.values(f.victoires || {}).reduce((a, b) => a + b, 0) || 1;
+      h += `<h2>${jeu} — génération ${f.generation}/${f.generations} (cycle ${f.cycle})</h2>`;
+      h += `<div class="g">Victoires : ${Object.entries(f.victoires || {}).map(([p, n]) => `${p} ${Math.round(100 * n / total)} %`).join(' · ')}</div><div class="grille">`;
+      for (const [p, d] of Object.entries(f.personnalites || {})) {
+        const last = d.historique[d.historique.length - 1] || {};
+        h += `<div class="carte ${f.personnalite_courante === p ? 'courante' : ''}"><b>${p}</b> <span class="g">note ${(last.meilleur ?? 0).toFixed(3)}</span>
+          <canvas data-jeu="${jeu}" data-p="${p}"></canvas>` +
+          Object.entries(d.genes).map(([k, v]) => `<div class="gene"><span>${k}</span><div class="piste"><i style="width:${100 * v}%"></i><b style="left:${100 * (d.base[k] ?? v)}%"></b></div><span class="g">${v.toFixed(2)}</span></div>`).join('') + '</div>';
+      }
+      h += '</div>';
+    }
+    $('jeux').innerHTML = h || '<span class="g">en attente des premières parties…</span>';
+    document.querySelectorAll('canvas').forEach((cv) => courbe(cv, e.jeux[cv.dataset.jeu].personnalites[cv.dataset.p].historique));
+    $('journal').innerHTML = (e.journal || []).slice().reverse().join('<br>');
+  } catch (_) { $('resume').textContent = 'entraîneur arrêté (ou pas encore lancé)'; }
+}
+rafraichir(); setInterval(rafraichir, 2000);
+</script>
+</body>
+</html>
