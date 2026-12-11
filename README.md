@@ -33,11 +33,14 @@ hexagonal où 2 à 6 dirigeants construisent, colonisent et se battent. Le panne
 
 ## Entraîner sur le Mac mini
 ```sh
-./lancer-entrainement.sh --rapide     # essai (ou double-clic sur lancer-entrainement.command)
-./lancer-entrainement.sh --continu    # pour la nuit
+./lancer-entrainement.sh --rapide              # essai (ou double-clic sur lancer-entrainement.command)
+./lancer-entrainement.sh --universel           # un profil commun : chaque IA joue sur tous les jeux
+./lancer-entrainement.sh --universel --continu # pour la nuit : universel, puis chaque jeu, en boucle
 ```
-Suivi en direct : http://localhost:8790 (ou http://<ip-du-mac>:8790 depuis la tablette). Réglages : `entrainement.json`
-(jeux, personnalités, nombre de camps, durée de partie visée…). Un jeu se branche par le protocole décrit dans `PROTOCOLE.md`.
+web_ia **télécharge et met à jour lui-même les jeux** (champs `depot` et `branche` de `entrainement.json`, copie dans `jeux/`,
+avec `preparer` pour une compilation éventuelle). Il faut seulement git, Rust et Node sur le Mac.
+Résultats : `profils/universel.json` (le point de départ de tout nouveau jeu) et `profils/<jeu>.json` (affinés pour chaque
+jeu), copiés aussi là où le jeu les lit (`profils_vers`). Suivi en direct : http://localhost:8790.
 
 ## Tests
 `node js/test_web_ai.js` · `cd rust && cargo test`

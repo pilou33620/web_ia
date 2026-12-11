@@ -5,12 +5,14 @@
 //!   entrainer                          les réglages de entrainement.json
 //!   entrainer --jeu demo --rapide      un essai court sur un seul jeu
 //!   entrainer --continu                recommence sans fin (affinage permanent, à laisser tourner la nuit)
+//!   entrainer --universel              un profil commun à tous les jeux (chaque IA joue sur chacun), puis par jeu avec --continu
 //!   entrainer --coeurs 6 --port 8790 --config autre.json
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+use std::process::Command;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -25,12 +27,13 @@ struct Options {
     jeu: Option<String>,
     rapide: bool,
     continu: bool,
+    universel: bool,
     coeurs: usize,
     port: u16,
 }
 
 fn options() -> Options {
-    let mut o = Options { config: "entrainement.json".into(), jeu: None, rapide: false, continu: false, coeurs: 0, port: 8790 };
+    let mut o = Options { config: "entrainement.json".into(), jeu: None, rapide: false, continu: false, universel: false, coeurs: 0, port: 8790 };
     let a: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < a.len() {
@@ -42,7 +45,8 @@ fn options() -> Options {
             "--port" => { o.port = val().parse().unwrap_or(8790); i += 1; }
             "--rapide" => o.rapide = true,
             "--continu" => o.continu = true,
-            "-h" | "--aide" => { println!("{}", include_str!("entrainer.rs").lines().take(9).map(|l| l.trim_start_matches("//!")).collect::<Vec<_>>().join("\n")); std::process::exit(0); }
+            "--universel" => o.universel = true,
+            "-h" | "--aide" => { println!("{}", include_str!("entrainer.rs").lines().take(10).map(|l| l.trim_start_matches("//!")).collect::<Vec<_>>().join("\n")); std::process::exit(0); }
             x => { eprintln!("option inconnue : {x}"); std::process::exit(2); }
         }
         i += 1;
@@ -71,7 +75,7 @@ fn main() {
         Ok(t) => serde_json::from_str(&t).unwrap_or_else(|e| { eprintln!("[X] {} illisible : {e}", o.config.display()); std::process::exit(1) }),
         Err(e) => { eprintln!("[X] {} introuvable : {e}", o.config.display()); std::process::exit(1) }
     };
-    let racine = o.config.parent().map(Path::to_path_buf).unwrap_or_default();
+    let racine = o.config.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).canonicalize().unwrap_or_else(|_| PathBuf::from("."));
     let sortie = racine.join(config["sortie"].as_str().unwrap_or("profils"));
     std::fs::create_dir_all(&sortie).ok();
     let nombre = |k: &str, d: f64| if o.rapide { config["rapide"][k].as_f64().or(config[k].as_f64()).unwrap_or(d) } else { config[k].as_f64().unwrap_or(d) };
@@ -99,8 +103,24 @@ fn main() {
     let mut tour_complet = 0;
     loop {
         tour_complet += 1;
-        for jeu in &jeux {
-            entrainer_jeu(jeu, &racine, &sortie, generations, population, parties, ecart, o.coeurs, &etat, tour_complet);
+        // chaque cycle : télécharger / mettre à jour les jeux (un jeu qui échoue est sauté, les autres continuent)
+        let mut prets: Vec<(Value, Jeu)> = vec![];
+        for j in &jeux {
+            match preparer(j, &racine, &etat) {
+                Ok(base) => prets.push((j.clone(), Jeu::depuis(j, &base))),
+                Err(e) => journal(&etat, format!("[X] {} : {e} — jeu sauté", j["nom"].as_str().unwrap_or("?"))),
+            }
+        }
+        if prets.is_empty() { eprintln!("[X] aucun jeu prêt"); std::process::exit(1); }
+        let (configs, js): (Vec<Value>, Vec<Jeu>) = prets.into_iter().unzip();
+        if o.universel {
+            entrainer("universel", &configs, &js, &sortie, generations, population, parties, ecart, o.coeurs, &etat, tour_complet);
+        }
+        if !o.universel || o.continu {
+            for (c, j) in configs.iter().zip(js) {
+                let nom = j.nom.clone();
+                entrainer(&nom, std::slice::from_ref(c), &[j], &sortie, generations, population, parties, ecart, o.coeurs, &etat, tour_complet);
+            }
         }
         if !o.continu {
             break;
@@ -111,70 +131,133 @@ fn main() {
     std::thread::sleep(std::time::Duration::from_secs(2)); // le temps que la page voie la fin
 }
 
-#[allow(clippy::too_many_arguments)]
-fn entrainer_jeu(jeu: &Value, racine: &Path, sortie: &Path, generations: usize, population: usize, parties: usize, ecart: f64, coeurs: usize, etat: &Arc<Mutex<Value>>, cycle: usize) {
-    let nom = jeu["nom"].as_str().unwrap_or("jeu").to_string();
-    let commande: Vec<String> = jeu["commande"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-    let dossier = racine.join(jeu["dossier"].as_str().unwrap_or(".")).to_string_lossy().to_string();
-    let personnalites: Vec<String> = jeu["personnalites"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-    let nb_camps = jeu["camps"].as_u64().unwrap_or(4) as usize;
-    let tours_max = jeu["tours_max"].as_u64().unwrap_or(150);
-    let victoires = jeu["victoires"].clone();
-    let duree = jeu["duree_cible"].as_array().map(|a| (a[0].as_f64().unwrap_or(50.0), a[1].as_f64().unwrap_or(150.0))).unwrap_or((50.0, 150.0));
-    let limite = jeu["limite_secondes"].as_u64().unwrap_or(600);
-    let fichier = sortie.join(format!("{nom}.json"));
-
-    // profils de départ : le fichier déjà entraîné, sinon les bases
-    let mut profils: BTreeMap<String, Genome> = personnalites.iter().map(|p| (p.clone(), base(jeu, p))).collect();
-    if let Ok(t) = std::fs::read_to_string(&fichier) {
-        if let Ok(v) = serde_json::from_str::<Value>(&t) {
-            for (p, g) in profils.iter_mut() {
-                if let Some(o) = v["profils"][p].as_object() {
-                    for (k, x) in o { if let (Some(d), Some(x)) = (g.get_mut(k), x.as_f64()) { *d = x; } }
-                }
-            }
+/// Ce qu'il faut pour jouer une partie d'un jeu.
+struct Jeu {
+    nom: String,
+    commande: Vec<String>,
+    dossier: String,
+    nb_camps: usize,
+    tours_max: u64,
+    victoires: Value,
+    duree: (f64, f64),
+    limite: u64,
+    profils_vers: Option<String>,
+}
+impl Jeu {
+    fn depuis(j: &Value, racine: &Path) -> Jeu {
+        Jeu {
+            nom: j["nom"].as_str().unwrap_or("jeu").to_string(),
+            commande: j["commande"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
+            dossier: racine.join(j["dossier"].as_str().unwrap_or(".")).to_string_lossy().to_string(),
+            nb_camps: j["camps"].as_u64().unwrap_or(4) as usize,
+            tours_max: j["tours_max"].as_u64().unwrap_or(150),
+            victoires: j["victoires"].clone(),
+            duree: j["duree_cible"].as_array().map(|a| (a[0].as_f64().unwrap_or(50.0), a[1].as_f64().unwrap_or(150.0))).unwrap_or((50.0, 150.0)),
+            limite: j["limite_secondes"].as_u64().unwrap_or(600),
+            profils_vers: j["profils_vers"].as_str().map(String::from),
         }
     }
-    journal(etat, format!("{nom} : départ (cycle {cycle}), {} personnalités", personnalites.len()));
+}
+
+/// Télécharge le jeu (ou le met à jour) depuis son dépôt git, dans jeux/<dépôt>, puis lance sa préparation éventuelle
+/// (ex. `cargo build --release`). Renvoie la racine où lire « dossier ». Sans « depot » : la racine de la configuration.
+fn preparer(j: &Value, racine: &Path, etat: &Arc<Mutex<Value>>) -> Result<PathBuf, String> {
+    let Some(url) = j["depot"].as_str() else { return Ok(racine.to_path_buf()) };
+    let branche = j["branche"].as_str().unwrap_or("main");
+    let nom = url.trim_end_matches('/').trim_end_matches(".git").rsplit('/').next().unwrap_or("jeu").to_string();
+    let cible = racine.join("jeux").join(&nom);
+    let git = |args: &[&str], ou: &Path| -> Result<(), String> {
+        let s = Command::new("git").args(args).current_dir(ou).output().map_err(|e| format!("git impossible à lancer : {e}"))?;
+        if s.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&s.stderr).trim().to_string()) }
+    };
+    if cible.join(".git").exists() {
+        journal(etat, format!("{nom} : mise à jour ({branche})"));
+        git(&["fetch", "--depth", "1", "origin", branche], &cible)?;
+        git(&["reset", "--hard", "FETCH_HEAD"], &cible)?; // (les fichiers non suivis, comme les profils copiés, restent)
+    } else {
+        journal(etat, format!("{nom} : téléchargement de {url} ({branche})"));
+        std::fs::create_dir_all(racine.join("jeux")).map_err(|e| e.to_string())?;
+        git(&["clone", "--depth", "1", "-b", branche, url, &cible.to_string_lossy()], racine)?;
+    }
+    if let Some(cmd) = j["preparer"].as_array() {
+        let cmd: Vec<&str> = cmd.iter().filter_map(|x| x.as_str()).collect();
+        if let Some((exe, args)) = cmd.split_first() {
+            journal(etat, format!("{nom} : préparation ({})", cmd.join(" ")));
+            let s = Command::new(exe).args(args).current_dir(&cible).status().map_err(|e| format!("préparation impossible : {e}"))?;
+            if !s.success() { return Err(format!("la préparation « {} » a échoué", cmd.join(" "))); }
+        }
+    }
+    Ok(cible)
+}
+
+/// Entraîne les personnalités communes à `jeux`. Un seul jeu : des profils propres à ce jeu (profils/<jeu>.json).
+/// Plusieurs jeux (--universel) : chaque génome joue tour à tour sur chaque jeu, sa note est la moyenne → profils/universel.json,
+/// le point de départ des jeux qui n'ont pas encore leurs propres profils.
+#[allow(clippy::too_many_arguments)]
+fn entrainer(nom: &str, configs: &[Value], jeux: &[Jeu], sortie: &Path, generations: usize, population: usize, parties: usize, ecart: f64, coeurs: usize, etat: &Arc<Mutex<Value>>, cycle: usize) {
+    let liste = |j: &Value| -> Vec<String> { j["personnalites"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() };
+    let personnalites: Vec<String> = liste(&configs[0]).into_iter().filter(|p| configs.iter().all(|c| liste(c).contains(p))).collect();
+    if personnalites.is_empty() {
+        journal(etat, format!("{nom} : aucune personnalité commune, rien à entraîner"));
+        return;
+    }
+    let fichier = sortie.join(format!("{nom}.json"));
+    // profils de départ : ce jeu déjà entraîné, sinon le profil universel, sinon les bases
+    let mut profils: BTreeMap<String, Genome> = personnalites.iter().map(|p| (p.clone(), base(&configs[0], p))).collect();
+    let lire = |f: &Path, profils: &mut BTreeMap<String, Genome>| -> bool {
+        let Ok(v) = std::fs::read_to_string(f).map_err(|_| ()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|_| ())) else { return false };
+        for (p, g) in profils.iter_mut() {
+            if let Some(o) = v["profils"][p].as_object() {
+                for (k, x) in o { if let (Some(d), Some(x)) = (g.get_mut(k), x.as_f64()) { *d = x; } }
+            }
+        }
+        true
+    };
+    if !lire(&fichier, &mut profils) && nom != "universel" && lire(&sortie.join("universel.json"), &mut profils) {
+        journal(etat, format!("{nom} : départ depuis le profil universel"));
+    }
+    journal(etat, format!("{nom} : départ (cycle {cycle}), {} personnalités, {} jeu(x)", personnalites.len(), jeux.len()));
     let mut evolutions: BTreeMap<String, Evolution> = personnalites.iter().enumerate()
         .map(|(i, p)| {
-            let mut ev = Evolution::new(&base(jeu, p), ecart, population, (cycle * 1000 + i) as u64);
+            let mut ev = Evolution::new(&base(&configs[0], p), ecart, population, (cycle * 1000 + i) as u64);
             ev.pop[0] = profils[p].clone(); // on repart du meilleur connu
             (p.clone(), ev)
         }).collect();
     let mut victoires_par: BTreeMap<String, usize> = BTreeMap::new();
     let mut h = Hasard::new(cycle as u64 * 7919 + nom.len() as u64);
+    let parties = parties.max(jeux.len()); // au moins une partie par jeu
 
     for gen in 0..generations {
         for p in &personnalites {
-            // les parties : chaque génome joue `parties` fois contre les meilleurs profils actuels des autres
+            // les parties : chaque génome joue `parties` fois (sur chaque jeu à tour de rôle) contre les meilleurs profils des autres
             let ev = &evolutions[p];
             let mut taches = vec![];
             for (gi, g) in ev.pop.iter().enumerate() {
-                for _ in 0..parties {
+                for k in 0..parties {
+                    let ji = k % jeux.len();
                     let mut adverses: Vec<&String> = personnalites.iter().filter(|x| *x != p).collect();
                     for k in (1..adverses.len()).rev() { adverses.swap(k, h.entier(k + 1)); }
                     let mut camps = vec![(p.clone(), genes_json(g))];
-                    for k in 0..nb_camps.saturating_sub(1) {
+                    for k in 0..jeux[ji].nb_camps.saturating_sub(1) {
                         let a = adverses[k % adverses.len().max(1)];
                         camps.push((a.clone(), genes_json(&profils[a])));
                     }
-                    taches.push((gi, demande(h.entier(1 << 30) as u64, tours_max, &victoires, camps)));
+                    taches.push((gi, ji, demande(h.entier(1 << 30) as u64, jeux[ji].tours_max, &jeux[ji].victoires, camps)));
                 }
             }
-            let resultats = executer(&commande, &dossier, taches, coeurs, limite, etat);
+            let resultats = executer(jeux, taches, coeurs, etat);
             let mut notes = vec![0.0; ev.pop.len()];
             let mut nb = vec![0usize; ev.pop.len()];
-            for (gi, r) in &resultats {
+            for (gi, ji, r) in &resultats {
                 match r {
                     Ok(v) => {
-                        notes[*gi] += note_equilibre(v, 0, duree);
+                        notes[*gi] += note_equilibre(v, 0, jeux[*ji].duree);
                         nb[*gi] += 1;
                         if let Some(w) = v["vainqueur"].as_u64() {
                             if let Some(pw) = v["camps"][w as usize]["personnalite"].as_str() { *victoires_par.entry(pw.to_string()).or_default() += 1; }
                         }
                     }
-                    Err(e) => journal(etat, format!("{nom}/{p} : partie en erreur : {e}")),
+                    Err(e) => journal(etat, format!("{}/{p} : partie en erreur : {e}", jeux[*ji].nom)),
                 }
             }
             for i in 0..notes.len() { notes[i] = if nb[i] > 0 { notes[i] / nb[i] as f64 } else { -9.0 }; }
@@ -185,7 +268,7 @@ fn entrainer_jeu(jeu: &Value, racine: &Path, sortie: &Path, generations: usize, 
             // suivi + sauvegarde à chaque génération (un arrêt brutal ne perd rien)
             {
                 let mut e = etat.lock().unwrap();
-                let fiche = &mut e["jeux"][&nom];
+                let fiche = &mut e["jeux"][nom];
                 fiche["generation"] = json!(gen + 1);
                 fiche["generations"] = json!(generations);
                 fiche["cycle"] = json!(cycle);
@@ -195,22 +278,21 @@ fn entrainer_jeu(jeu: &Value, racine: &Path, sortie: &Path, generations: usize, 
                 let n = hist.as_array().map_or(0, |a| a.len()) + 1;
                 hist.as_array_mut().unwrap().push(json!({"g": n, "meilleur": meilleur, "moyenne": moyenne}));
                 fiche["personnalites"][p]["genes"] = genes_json(&profils[p]);
-                fiche["personnalites"][p]["base"] = genes_json(&base(jeu, p));
+                fiche["personnalites"][p]["base"] = genes_json(&base(&configs[0], p));
                 fiche["victoires"] = json!(victoires_par);
             }
-            let contenu = json!({"jeu": nom, "date": now(), "note": "Profils d'IA entraînés par web_ai (équilibre / plaisir de jeu). Gènes 0..1.", "profils": profils.iter().map(|(k, g)| (k.clone(), genes_json(g))).collect::<BTreeMap<_, _>>(), "victoires": victoires_par});
-            let _ = std::fs::write(&fichier, serde_json::to_string_pretty(&contenu).unwrap());
-            if let Some(vers) = jeu["profils_vers"].as_str() { // une copie là où le jeu la lit
-                let _ = std::fs::write(Path::new(&dossier).join(vers), serde_json::to_string_pretty(&contenu).unwrap());
-            }
+            let contenu = json!({"jeu": nom, "jeux": jeux.iter().map(|j| j.nom.clone()).collect::<Vec<_>>(), "date": now(), "note": "Profils d'IA entraînés par web_ia (équilibre / plaisir de jeu). Gènes 0..1.", "profils": profils.iter().map(|(k, g)| (k.clone(), genes_json(g))).collect::<BTreeMap<_, _>>(), "victoires": victoires_par});
+            let texte = serde_json::to_string_pretty(&contenu).unwrap();
+            let _ = std::fs::write(&fichier, &texte);
+            for j in jeux { if let Some(vers) = &j.profils_vers { let _ = std::fs::write(Path::new(&j.dossier).join(vers), &texte); } } // une copie là où chaque jeu la lit
             println!("{nom} gén. {}/{generations} {p:<12} meilleure note {meilleur:.3}  moyenne {moyenne:.3}", gen + 1);
         }
     }
     journal(etat, format!("{nom} : profils écrits dans {}", fichier.display()));
 }
 
-/// Joue les tâches sur `coeurs` fils d'exécution (un processus de jeu par partie).
-fn executer(commande: &[String], dossier: &str, taches: Vec<(usize, Value)>, coeurs: usize, limite: u64, etat: &Arc<Mutex<Value>>) -> Vec<(usize, Result<Value, String>)> {
+/// Joue les tâches (génome, jeu, demande) sur `coeurs` fils d'exécution (un processus de jeu par partie).
+fn executer(jeux: &[Jeu], taches: Vec<(usize, usize, Value)>, coeurs: usize, etat: &Arc<Mutex<Value>>) -> Vec<(usize, usize, Result<Value, String>)> {
     let file = Arc::new(Mutex::new(taches));
     let res = Arc::new(Mutex::new(vec![]));
     std::thread::scope(|sc| {
@@ -218,14 +300,15 @@ fn executer(commande: &[String], dossier: &str, taches: Vec<(usize, Value)>, coe
             let (file, res) = (file.clone(), res.clone());
             sc.spawn(move || loop {
                 let t = file.lock().unwrap().pop();
-                let Some((gi, d)) = t else { break };
-                let r = jouer_partie(commande, dossier, &d, limite);
+                let Some((gi, ji, d)) = t else { break };
+                let j = &jeux[ji];
+                let r = jouer_partie(&j.commande, &j.dossier, &d, j.limite);
                 {
                     let mut e = etat.lock().unwrap();
                     let k = if r.is_ok() { "parties" } else { "erreurs" };
                     e[k] = json!(e[k].as_u64().unwrap_or(0) + 1);
                 }
-                res.lock().unwrap().push((gi, r));
+                res.lock().unwrap().push((gi, ji, r));
             });
         }
     });
