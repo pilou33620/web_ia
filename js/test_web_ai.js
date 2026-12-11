@@ -30,4 +30,17 @@ assert(ad.ajust.defense>0.5 && ad.attitudes[1]<0);
 const ev=A.creerEvolution({taille:12,graine:7,fitness:g=>A.GENES.reduce((s,k)=>s+g[k],0)});
 for(let i=0;i<25;i++) ev.etape(); assert(ev.historique.at(-1).meilleur>ev.historique[0].meilleur && ev.historique.at(-1).meilleur>4.5);
 assert.equal(A.formation(0,0,7).length,7);
+// Cerveau universel : le Bâtisseur et le Conquérant ne font pas le même choix ; une dépense ruineuse est refusée ; l'urgence passe devant
+{
+  const obs = { stocks: { or: 100 }, revenus: { or: 5 }, besoins: { nourriture: 0.2 }, progres: { domination: 0.2, economique: 0.2 }, budget: 1, reserve: { or: 10 } };
+  const acts = () => { const fait = []; return { fait, liste: [
+    { nom: 'caserne', tags: ['militaire'], cout: { or: 40 }, delta: { or: -1 }, valeur: 0.6, executer: () => fait.push('caserne') },
+    { nom: 'marché', tags: ['economie'], cout: { or: 40 }, delta: { or: 3 }, valeur: 0.6, executer: () => fait.push('marché') },
+    { nom: 'palais ruineux', tags: ['economie', 'militaire'], cout: { or: 90 }, delta: { or: -20 }, valeur: 1, executer: () => fait.push('palais') }] }; };
+  const c = acts(), b = acts();
+  const rc = A.deciderTour(A.creerDirigeant('conquerant'), obs, c.liste), rb = A.deciderTour(A.creerDirigeant('batisseur'), obs, b.liste);
+  assert.deepEqual(c.fait, ['caserne']); assert.deepEqual(b.fait, ['marché']);
+  assert(rc.decisions.some(d => d.nom === 'palais ruineux' && d.statut.startsWith('refusé')));
+  const u = acts(); u.liste[1].urgence = 1; A.deciderTour(A.creerDirigeant('conquerant'), obs, u.liste); assert.deepEqual(u.fait, ['marché']);
+}
 console.log('web_ai.js : tous les tests OK');
