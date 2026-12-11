@@ -52,7 +52,7 @@
       cases.set(hex.cle(q, r), { q, r, t, prop: -1, bat: null, ville: null });
     }
     const s = { graine, alea, R, cases, tour: 0, villes: [], unites: [], camps: [], journal: [], fini: null, idSuivant: 1,
-      toursMax: opts.toursMax || 200, victoires: opts.victoires || ['domination', 'economique', 'science', 'score'], mctsIter: opts.mctsIter ?? 120 };
+      toursMax: opts.toursMax || 200, victoires: opts.victoires || ['domination', 'economique', 'science', 'score'], mctsIter: opts.mctsIter ?? 120, modeMilitaire: opts.modeMilitaire || 'plusieurs' };
     // dirigeants : imposés (camps[i].personnalite/genes) ou tirés au hasard, tous différents si possible
     const cles = Object.keys(A.DIRIGEANTS);
     const melange = cles.slice().sort(() => alea() - 0.5);
@@ -162,41 +162,31 @@
     const { o } = A.objectifsDe(d, obs);
     camp.objectifs = o;
 
-    // ---- GOAP : campagne militaire si la guerre est une priorité
-    camp.plan = null; camp.cible = null;
+    // ---- IA militaire : l'état-major choisit ses campagnes (une ou plusieurs à la fois) et donne un ordre à chaque armée
     const tri = Object.entries(o).sort((a, b) => b[1] - a[1]).map((x) => x[0]);
-    // garder la même cible tant qu'elle reste ennemie (sinon l'IA change d'avis chaque tour)
-    let cible = s.villes.find((v) => v.id === camp.cibleFixe && v.prop !== camp.id);
-    if (!cible || s.alea() < 0.03) { cible = choisirCible(s, camp, attitudes); camp.cibleFixe = cible ? cible.id : null; camp.enMarche = null; }
-    const casernes = mesVilles.some((v) => v.bats.caserne);
-    let boost = {};
-    if (cible && (tri.indexOf('militaire') <= 1) && o.militaire > 0.7) {
-      const besoin = Math.min(5, Math.ceil((cible.pv + forceEn(s, cible.q, cible.r, cible.prop)) / 10) + 1);
-      const rally = mesVilles.reduce((b, v) => (!b || hex.distance(v.q, v.r, cible.q, cible.r) < hex.distance(b.q, b.r, cible.q, cible.r) ? v : b), null);
-      const pres = (p) => mesArmees.filter((u) => hex.distance(u.q, u.r, p.q, p.r) <= 2).length;
-      const proche = pres(cible) >= Math.min(besoin, mesArmees.length) && mesArmees.length > 0;
-      const etat = { caserne: casernes, armees: mesArmees.length, groupe: proche || camp.enMarche === cible.id || pres(rally) >= besoin, proche, prise: false };
-      const plan = A.planifierGOAP(etat, (e) => e.prise, [
-        { nom: 'construire une caserne', cout: 2, pre: (e) => !e.caserne, eff: (e) => (e.caserne = true, e) },
-        { nom: 'recruter', cout: 1, pre: (e) => e.caserne && e.armees < besoin, eff: (e) => (e.armees++, e) },
-        { nom: 'rassembler l\'armée', cout: 1, pre: (e) => e.armees >= besoin && !e.groupe, eff: (e) => (e.groupe = true, e) },
-        { nom: 'marcher sur ' + cible.nom, cout: 2, pre: (e) => e.groupe && !e.proche, eff: (e) => (e.proche = true, e) },
-        { nom: 'assiéger ' + cible.nom, cout: 1, pre: (e) => e.proche, eff: (e) => (e.prise = true, e) },
-      ]);
-      if (plan && plan.length) {
-        camp.plan = plan; camp.cible = cible.id;
-        const p = plan[0];
-        if (p.startsWith('construire')) boost.caserne = 3;
-        else if (p === 'recruter') boost.armee = 3;
-        camp.enMarche = p.startsWith('marcher') || p.startsWith('assiéger') ? cible.id : null; // une fois partie, l'armée ne revient pas se rassembler
-        const dest = p.startsWith('rassembler') ? rally : (p.startsWith('marcher') || p.startsWith('assiéger')) ? cible : null;
-        if (dest) for (const u of mesArmees) u.cible = { q: dest.q, r: dest.r, ville: dest === cible ? cible.id : null };
-      }
+    const belliqueux = tri.indexOf('militaire') <= 1 && o.militaire > 0.7;
+    const enGuerre = s.camps.filter((c) => c.vivant && c.id !== camp.id && (belliqueux || (camp.agresseurs[c.id] != null && s.tour - camp.agresseurs[c.id] < 15))).map((c) => c.id);
+    camp.etatMajor = camp.etatMajor || A.creerEtatMajor({ mode: s.modeMilitaire });
+    camp.etatMajor.mode = s.modeMilitaire;
+    const vpDom = obs.progres.domination !== undefined ? A.prioritesVictoire(d, obs.progres, Object.keys(obs.progres)).domination || 0 : 0;
+    const militaire = camp.etatMajor.planifier(d, {
+      moi: camp.id, attitudes, enGuerre: enGuerre.length ? enGuerre : [-1],
+      armees: mesArmees.map((u) => ({ id: u.id, q: u.q, r: u.r, force: u.force })),
+      ennemis: s.unites.filter((u) => u.type === 'armee' && u.prop !== camp.id).map((u) => ({ id: u.id, camp: u.prop, q: u.q, r: u.r, force: u.force })),
+      villes: s.villes.map((v) => ({ id: v.id, camp: v.prop, q: v.q, r: v.r, defense: v.pv, valeur: v.pop * 2 + (v.capitale ? 6 : 0), capitale: v.capitale })),
+      ciblesEco: [...s.cases.values()].filter((c) => c.bat && c.prop >= 0 && c.prop !== camp.id).map((c) => ({ q: c.q, r: c.r, camp: c.prop, valeur: 3 })),
+      escortes: s.unites.filter((u) => u.prop === camp.id && u.type === 'colon').map((u) => ({ id: u.id, q: u.q, r: u.r, vers: [u.cible.q, u.cible.r] })),
+      danger: (q, r) => danger.lire(q, r), bonus: { assaut: 1.5 * vpDom, siege: 1.5 * vpDom },
+    });
+    camp.militaire = militaire;
+    for (const u of mesArmees) {
+      const ord = militaire.ordres[u.id];
+      u.ordre = ord?.ordre || 'reserve';
+      u.cible = ord ? { q: ord.cible[0], r: ord.cible[1], ville: ['attaquer', 'marcher'].includes(ord.ordre) && ord.type !== 'diversion' ? ord.ville : ord.ordre === 'attaquer' ? ord.ville : null } : null;
+      u.slot = ord?.slot || null;
     }
-    if (!camp.plan) { // pas de campagne : garnison dans la ville la plus menacée
-      const v = mesVilles.reduce((b, v) => (!b || danger.lire(v.q, v.r) > danger.lire(b.q, b.r) ? v : b), null);
-      for (const u of mesArmees) u.cible = v && danger.lire(v.q, v.r) > 5 ? { q: v.q, r: v.r, ville: null } : null;
-    }
+    const boost = {};
+    if (militaire.recruter > 0) { if (mesVilles.some((v) => v.bats.caserne)) boost.armee = Math.min(3, 1 + militaire.recruter / 2); else boost.caserne = 3; }
 
     // ---- constructions : le cerveau universel (Utility AI + prévision économique sur 10 tours)
     const r = A.deciderTour(d, obs, candidats(s, camp, revenus(s, camp), danger, boost));
@@ -206,14 +196,6 @@
 
     // ---- unités : Behavior Tree (+ MCTS pour décider d'attaquer, + formations)
     camp.traceBT = [];
-    const groupes = {};
-    for (const u of s.unites.filter((u) => u.prop === camp.id)) if (u.cible) { const k = u.cible.q + ',' + u.cible.r; (groupes[k] = groupes[k] || []).push(u); }
-    for (const k in groupes) {
-      const gr = groupes[k], c = gr[0].cible;
-      const cap = Math.floor(alea() * 6);
-      const pos = A.formation(c.q, c.r, gr.length, gr.length > 2 ? 'coin' : 'cercle', cap);
-      gr.forEach((u, i) => { u.slot = pos[i]; });
-    }
     for (const u of s.unites.filter((u) => u.prop === camp.id)) {
       const ctx = { s, camp, u, danger, trace: u === s.unites.find((x) => x.prop === camp.id && x.type === 'armee') ? camp.traceBT : null };
       ARBRE_UNITE(ctx);
@@ -305,7 +287,7 @@
       const e = s.unites.find((x) => x.q === a && x.r === b && x.prop !== u.prop && x.type === 'armee');
       if (e) return (ctx.cibleCombat = { armee: e, q: a, r: b, d: e.force });
       const v = s.villes.find((x) => x.q === a && x.r === b && x.prop !== u.prop);
-      if (v && (u.cible && u.cible.ville === v.id || ctx.camp.attitudes[v.prop] < -0.3 || (ctx.camp.agresseurs[v.prop] != null))) return (ctx.cibleCombat = { ville: v, q: a, r: b, d: v.pv });
+      if (v && u.ordre !== 'assieger' && u.ordre !== 'tenir' && (u.cible && u.cible.ville === v.id || ctx.camp.attitudes[v.prop] < -0.3 || (ctx.camp.agresseurs[v.prop] != null))) return (ctx.cibleCombat = { ville: v, q: a, r: b, d: v.pv });
     }
     return null;
   };
@@ -317,10 +299,17 @@
   const ARBRE_UNITE = bt.selecteur(
     bt.sequence(bt.condition((c) => c.u.type === 'colon', 'colon'), bt.action(actionColon, 'avancer / fonder')),
     bt.sequence(bt.condition((c) => c.u.force < 6 && c.danger.lire(c.u.q, c.u.r) > c.u.force * 2, 'en danger'), bt.action(actionRepli, 'repli vers une ville')),
+    bt.sequence(bt.condition((c) => c.u.ordre === 'piller' && peutPiller(c), 'bâtiment ennemi ici'), bt.action(actionPiller, 'piller')),
     bt.sequence(bt.condition(ennemiAdjacent, 'ennemi au contact'), bt.condition(mctsAttaquer, 'MCTS : attaquer ?'), bt.action(actionAttaque, 'attaquer')),
     bt.sequence(bt.condition((c) => !!c.u.cible, 'a une cible'), bt.action((c) => avancer(c.s, c.u, c.u.slot || [c.u.cible.q, c.u.cible.r]), 'avancer en formation')),
     bt.action(() => {}, 'garnison / repos'),
   );
+  const peutPiller = (ctx) => { const c = caseDe(ctx.s, ctx.u.q, ctx.u.r); return c && c.bat && c.prop !== ctx.u.prop; };
+  function actionPiller(ctx) { // raid : le bâtiment est détruit, une partie de sa valeur est volée
+    const { s, u } = ctx, c = caseDe(s, u.q, u.r), victime = s.camps[c.prop];
+    victime.agresseurs[u.prop] = s.tour; s.camps[u.prop].stocks.or += 10;
+    s.journal.push(`T${s.tour} · ${s.camps[u.prop].nom} pille ${c.bat} chez ${victime.nom}`); c.bat = null;
+  }
   function mctsAttaquer(ctx) {
     const { s, u, camp, cibleCombat: cc } = ctx;
     // force du groupe : toutes nos armées au contact de la même cible attaquent ensemble
@@ -386,6 +375,9 @@
       if (c.stocks.nourriture < 0) { c.stocks.nourriture = 0; c.famines++; const v = villesDe(s, c.id).sort((a, b) => b.pop - a.pop)[0]; if (v && v.pop > 1) v.pop--; }
       if (c.stocks.or < 0) { c.stocks.or = 0; c.faillites++; const a = armeesDe(s, c.id)[0]; if (a) s.unites = s.unites.filter((x) => x !== a); }
       for (const v of villesDe(s, c.id)) {
+        const assiegee = s.unites.filter((u) => u.type === 'armee' && u.prop !== c.id && hex.distance(u.q, u.r, v.q, v.r) === 1).length >= 2;
+        v.assiegee = assiegee;
+        if (assiegee) { if (v.pop > 1 && s.alea() < 0.15) v.pop--; continue; } // encerclée : ni réparation ni croissance, la faim gagne
         if (rev.nourriture > 0 && v.pop < popMax(v) && ++v.croissance >= 5) { v.croissance = 0; v.pop++; }
         v.pv = Math.min(pvMax(v), v.pv + 3);
       }
@@ -408,7 +400,7 @@
 
   /* Partie complète sans affichage — le protocole « ia-match » commun à tous les jeux (voir PROTOCOLE.md). */
   function jouerMatch(demande) {
-    const s = creerPartie({ graine: demande.graine, camps: demande.camps, toursMax: demande.tours_max || 150, victoires: demande.victoires, mctsIter: demande.mcts ?? 40 });
+    const s = creerPartie({ graine: demande.graine, camps: demande.camps, modeMilitaire: demande.mode_militaire, toursMax: demande.tours_max || 150, victoires: demande.victoires, mctsIter: demande.mcts ?? 40 });
     while (!s.fini) jouerTour(s);
     return {
       tours: s.tour, vainqueur: s.fini.vainqueur, victoire: s.fini.type,

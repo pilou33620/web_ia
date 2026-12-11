@@ -46,6 +46,7 @@
   <label><input type="checkbox" class="vic" value="economique" checked> Économique</label>
   <label><input type="checkbox" class="vic" value="science" checked> Science</label>
   <label><input type="checkbox" class="vic" value="score" checked> Score (200 tours)</label>
+  <label>Armées <select id="modeMil"><option value="plusieurs" selected>plusieurs fronts</option><option value="une">une campagne à la fois</option></select></label>
   <button id="bNouvelle">Nouvelle partie</button>
   <button id="bEntrainer">🧬 Équilibrer (génétique)</button>
 </header>
@@ -76,7 +77,7 @@
     const vic = [...document.querySelectorAll('.vic:checked')].map((x) => x.value);
     const graine = +$('graine').value || 1, alea = WebAI.rng(graine * 7);
     const melange = cles.slice().sort(() => alea() - 0.5).slice(0, n);
-    s = Sim.creerPartie({ graine, camps: melange.map((p) => ({ personnalite: p, genes: profils[p] })), victoires: vic.length ? vic : ['score'] });
+    s = Sim.creerPartie({ graine, camps: melange.map((p) => ({ personnalite: p, genes: profils[p] })), victoires: vic.length ? vic : ['score'], modeMilitaire: $('modeMil').value });
     choisi = 0; dessiner(); fiche();
   }
 
@@ -105,6 +106,7 @@
       for (let i = 0; i < n; i++) { const a = i * 2.4, d = taille * (0.15 + 0.12 * (i % 3)); const hx = x + Math.cos(a) * d * 2, hy = y + Math.sin(a) * d * 1.6;
         ctx.fillStyle = '#efe6d6'; ctx.fillRect(hx - taille * .16, hy - taille * .1, taille * .32, taille * .24); ctx.fillStyle = coul; ctx.fillRect(hx - taille * .18, hy - taille * .2, taille * .36, taille * .12); }
       if (v.bats.muraille) { hexa(x, y, taille * .9); ctx.strokeStyle = '#555'; ctx.lineWidth = 2.5; ctx.stroke(); }
+      if (v.assiegee) { hexa(x, y, taille * 1.05); ctx.strokeStyle = '#ff4d4d'; ctx.setLineDash([4, 3]); ctx.lineWidth = 2; ctx.stroke(); ctx.setLineDash([]); }
       ctx.font = `bold ${Math.max(10, taille * .55)}px system-ui`; ctx.textAlign = 'center'; ctx.lineWidth = 3; ctx.strokeStyle = '#000a';
       const t = (v.capitale ? '★ ' : '') + v.nom + ' ' + v.pop; ctx.strokeText(t, x, y + taille * 1.15); ctx.fillStyle = '#fff'; ctx.fillText(t, x, y + taille * 1.15);
       // barre de défense
@@ -115,6 +117,7 @@
       if (u.type === 'colon') { ctx.fillStyle = '#fff'; ctx.fillRect(x - 1, y - taille * .5, 2, taille * .7); ctx.fillStyle = coul; ctx.fillRect(x + 1, y - taille * .5, taille * .4, taille * .25); continue; }
       ctx.beginPath(); ctx.arc(x, y, taille * .42, 0, 7); ctx.fillStyle = coul; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
       ctx.fillStyle = '#fff'; ctx.font = `bold ${taille * .45}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(Math.round(u.force), x, y + 1);
+      const sym = { attaquer: '⚔', assieger: '⛓', piller: '🔥', tenir: '🛡', escorter: '⚑' }[u.ordre]; if (sym) { ctx.font = `${taille * .45}px serif`; ctx.fillText(sym, x + taille * .45, y - taille * .4); }
     }
     const f = s.fini ? ` — VICTOIRE ${s.fini.type} : ${s.fini.vainqueur >= 0 ? s.camps[s.fini.vainqueur].nom : '—'}` : '';
     $('bandeau').textContent = `Tour ${s.tour}${f}`;
@@ -133,7 +136,9 @@
     h += '<h3>Priorités du tour (Utility + voisins + victoire)</h3>' + Object.entries(c.objectifs).sort((a, b) => b[1] - a[1]).map(([k, v]) => barre(k, v, 2.5)).join('');
     h += '<h3>Attitude envers les voisins (agenda)</h3>' + Object.entries(c.attitudes).map(([id, v]) => `<span style="color:${s.camps[id].couleur}">${s.camps[id].nom}</span> <span class="${v < -0.2 ? 'non' : v > 0.2 ? 'ok' : 'gris'}">${v > 0.2 ? 'amical' : v < -0.2 ? 'hostile' : 'neutre'} (${v.toFixed(1)})</span>`).join('<br>');
     h += '<h3>Décisions de construction</h3>' + (c.decisions || []).map((x) => `<div class="dec"><span>${x.nom}</span><span class="${x.statut === 'choisi' ? 'ok' : x.statut.startsWith('refusé') ? 'non' : 'gris'}">${x.statut} · ${x.score.toFixed(2)}</span></div>`).join('');
-    h += '<h3>Plan militaire (GOAP)</h3>' + (c.plan ? `<ol>${c.plan.map((p) => `<li>${p}</li>`).join('')}</ol>` : '<span class="gris">aucune campagne</span>');
+    const mil = c.militaire, nomVille = (id) => (s.villes.find((v) => v.id === id) || {}).nom;
+    h += '<h3>État-major : campagnes</h3>' + (mil && mil.campagnes.length ? mil.campagnes.map((k) => `<div class="dec"><span><b>${WebAI.STRATEGIES[k.type].nom}</b> ${k.objectif.ville != null ? nomVille(k.objectif.ville) : '(' + k.objectif.q + ',' + k.objectif.r + ')'} · ${k.armees.length} armée(s), force ${Math.round(k.force)}/${Math.round(k.besoin)}</span><span class="gris">${k.phase} · ${k.score.toFixed(2)}</span></div>` + (k.plan.length ? `<div class="gris" style="font-size:11px">plan : ${k.plan.join(' → ')}</div>` : '')).join('') : '<span class="gris">aucune campagne</span>');
+    if (mil && mil.recruter) h += `<div class="gris">besoin de ${mil.recruter} armée(s) de plus</div>`;
     h += '<h3>Dernier combat (MCTS)</h3>' + (c.mctsDernier ? `contre ${c.mctsDernier.contre} : ` + c.mctsDernier.stats.map((x) => `${x.coup} ${pct(x.valeur)} % (${x.visites} essais)`).join(' · ') : '<span class="gris">—</span>');
     h += '<h3>Arbre de comportement (1re armée)</h3>' + (c.traceBT.length ? c.traceBT.join('<br>') : '<span class="gris">pas d\'armée</span>');
     $('fiche').innerHTML = h;

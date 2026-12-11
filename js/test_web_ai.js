@@ -43,4 +43,20 @@ assert.equal(A.formation(0,0,7).length,7);
   assert(rc.decisions.some(d => d.nom === 'palais ruineux' && d.statut.startsWith('refusé')));
   const u = acts(); u.liste[1].urgence = 1; A.deciderTour(A.creerDirigeant('conquerant'), obs, u.liste); assert.deepEqual(u.fait, ['marché']);
 }
+// IA militaire : plusieurs campagnes en même temps, ou une seule offensive
+{
+  const sit = { moi: 0, armees: [1, 2, 3, 4, 5, 6].map((i) => ({ id: i, q: i % 3, r: 0, force: 10 })),
+    ennemis: [{ id: 50, camp: 1, q: 3, r: 1, force: 12 }],
+    villes: [{ id: 1, camp: 0, q: 0, r: 0, defense: 20, valeur: 6, capitale: true }, { id: 2, camp: 1, q: 8, r: 0, defense: 15, valeur: 8 }, { id: 3, camp: 1, q: 6, r: 5, defense: 8, valeur: 5 }],
+    ciblesEco: [{ q: 7, r: 3, camp: 1, valeur: 4 }], danger: (q, r) => (A.hex.distance(q, r, 3, 1) <= 3 ? 12 : 0) };
+  const d = A.creerDirigeant('conquerant');
+  const rp = A.creerEtatMajor({ mode: 'plusieurs' }).planifier(d, sit), ru = A.creerEtatMajor({ mode: 'une' }).planifier(d, sit);
+  const off = (r) => r.campagnes.filter((c) => A.STRATEGIES[c.type].offensive).length;
+  assert(rp.campagnes.length >= 2 && off(rp) >= 2, 'plusieurs fronts');
+  assert(off(ru) <= 1, 'une seule offensive');
+  assert(Object.keys(rp.ordres).length === 6, 'chaque armée a un ordre');
+  assert(new Set(rp.campagnes.flatMap((c) => c.armees)).size === rp.campagnes.flatMap((c) => c.armees).length, 'une armée par campagne');
+  const g = A.creerEtatMajor({ mode: 'plusieurs' }).planifier(A.creerDirigeant('prudent'), sit);
+  assert(g.campagnes[0].type === 'defense' || g.campagnes[0].type === 'contre', 'le Gardien défend d\'abord');
+}
 console.log('web_ai.js : tous les tests OK');
