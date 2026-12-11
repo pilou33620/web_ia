@@ -9,6 +9,7 @@ les affine en faisant jouer des milliers de parties entre IA, sur tous les cœur
 | Utility AI | noter et choisir les actions | quoi construire ce tour-ci |
 | Dirigeants + agendas | personnalité, ce qu'il aime / déteste chez ses voisins, où il aime bâtir | Le Conquérant, La Savante… |
 | Adaptation aux voisins | voisin menaçant → défense ; voisin faible → opportunisme | course à la richesse, à la science |
+| IA militaire (état-major) | 7 stratégies : défense, contre-attaque, escorte, assaut, siège, raid, diversion ; une à la fois ou plusieurs fronts | `creerEtatMajor({mode:'plusieurs'})` |
 | GOAP | planifier une campagne | caserne → recruter → rassembler → marcher → assiéger |
 | Behavior Trees | comportement des unités | repli si en danger, attaque au contact… |
 | MCTS | décider en simulant l'avenir | attaquer ou se replier |
