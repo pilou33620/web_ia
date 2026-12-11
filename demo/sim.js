@@ -449,6 +449,6 @@
     };
   }
 
-  const Sim = { TERRAINS, BAT_CASE, BAT_VILLE, OBJ, creerPartie, jouerTour, jouerMatch, revenus, score, villesDe, forceDe, popMax };
+  const Sim = { TERRAINS, BAT_CASE, BAT_VILLE, OBJ, creerPartie, jouerTour, jouerMatch, revenus, score, villesDe, forceDe, popMax, pvMax };
   if (typeof module !== 'undefined' && module.exports) module.exports = Sim; else racine.Sim = Sim;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
