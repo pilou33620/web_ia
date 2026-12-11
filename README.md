@@ -1,4 +1,4 @@
-# web_ai — moteur d'IA pour jeux de stratégie
+# web_ia — moteur d'IA universel pour jeux de stratégie
 
 IA générique pour les jeux web de Pilou (web_conquete, web_royaumes, web_cites…) : des **dirigeants à personnalité**
 (façon Civilization VI) qui suivent leur caractère mais **s'adaptent à leurs voisins**, plus un **entraîneur** qui
@@ -18,6 +18,13 @@ les affine en faisant jouer des milliers de parties entre IA, sur tous les cœur
 | Algorithme génétique | affiner les gènes de chaque personnalité, par jeu | `profils/<jeu>.json` |
 
 Deux versions, mêmes algorithmes : **`js/web_ai.js`** (jeux web, aucune dépendance) et **`rust/`** (jeux Rust + entraîneur).
+
+## Une IA universelle : le cerveau + un adaptateur par jeu
+Le **cerveau** (`WebAI.deciderTour`) est le même pour tous les jeux. Chaque jeu fournit un petit **adaptateur** qui décrit,
+dans un vocabulaire commun, sa situation (stocks, revenus, besoins 0..1, voisins, progrès vers la victoire) et ses actions
+possibles (étiquettes `economie`, `science`, `militaire`, `defense`, `expansion`, `commerce`, `bonheur`, `infrastructure`,
+coût, effet par tour, valeur, urgence). Le cerveau choisit selon le dirigeant, s'adapte aux voisins, épargne pour les vœux
+forts et refuse ce qui ruinerait le camp. Exemples : `demo/sim.js` (stratégie), `web_game/web_cites/js/ia_universelle.js` (city builder).
 
 ## Démo
 `demo/index.html` (ou `python3 tools/construire_demo.py` → `dist/web_ai_demo.html`, un seul fichier) : un mini city-builder

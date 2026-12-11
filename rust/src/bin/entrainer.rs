@@ -200,6 +200,9 @@ fn entrainer_jeu(jeu: &Value, racine: &Path, sortie: &Path, generations: usize, 
             }
             let contenu = json!({"jeu": nom, "date": now(), "note": "Profils d'IA entraînés par web_ai (équilibre / plaisir de jeu). Gènes 0..1.", "profils": profils.iter().map(|(k, g)| (k.clone(), genes_json(g))).collect::<BTreeMap<_, _>>(), "victoires": victoires_par});
             let _ = std::fs::write(&fichier, serde_json::to_string_pretty(&contenu).unwrap());
+            if let Some(vers) = jeu["profils_vers"].as_str() { // une copie là où le jeu la lit
+                let _ = std::fs::write(Path::new(&dossier).join(vers), serde_json::to_string_pretty(&contenu).unwrap());
+            }
             println!("{nom} gén. {}/{generations} {p:<12} meilleure note {meilleur:.3}  moyenne {moyenne:.3}", gen + 1);
         }
     }

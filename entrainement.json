@@ -4,52 +4,121 @@
   "population": 8,
   "parties_par_genome": 4,
   "ecart_caractere": 0.25,
-  "rapide": { "generations": 2, "population": 4, "parties_par_genome": 2 },
+  "rapide": {
+    "generations": 2,
+    "population": 4,
+    "parties_par_genome": 2
+  },
   "jeux": [
     {
       "nom": "demo",
       "actif": true,
-      "commande": ["node", "demo/sim_cli.js"],
+      "commande": [
+        "node",
+        "demo/sim_cli.js"
+      ],
       "dossier": ".",
       "camps": 4,
       "tours_max": 150,
-      "duree_cible": [70, 150],
-      "victoires": ["domination", "economique", "science", "score"],
-      "personnalites": ["conquerant", "batisseur", "marchand", "savant", "colon", "prudent"]
+      "duree_cible": [
+        70,
+        150
+      ],
+      "victoires": [
+        "domination",
+        "economique",
+        "science",
+        "score"
+      ],
+      "personnalites": [
+        "conquerant",
+        "batisseur",
+        "marchand",
+        "savant",
+        "colon",
+        "prudent"
+      ]
     },
     {
       "nom": "web_cites",
-      "actif": false,
-      "commande": ["node", "web_cites/ia-match.mjs"],
+      "actif": true,
+      "commande": [
+        "node",
+        "web_cites/ia-match.mjs"
+      ],
       "dossier": "../web_game",
       "camps": 4,
-      "tours_max": 200,
-      "duree_cible": [80, 200],
-      "victoires": ["domination", "economique", "science", "score"],
-      "personnalites": ["conquerant", "batisseur", "marchand", "savant", "colon", "prudent"]
+      "tours_max": 120,
+      "duree_cible": [
+        100,
+        130
+      ],
+      "victoires": [
+        "score"
+      ],
+      "personnalites": [
+        "conquerant",
+        "batisseur",
+        "marchand",
+        "savant",
+        "colon",
+        "prudent"
+      ],
+      "limite_secondes": 300,
+      "profils_vers": "web_cites/profils_ia.json"
     },
     {
       "nom": "web_royaumes",
       "actif": false,
-      "commande": ["./bin/ia-match"],
+      "commande": [
+        "./bin/ia-match"
+      ],
       "dossier": "../web_royaumes",
       "camps": 4,
       "tours_max": 240,
-      "duree_cible": [100, 240],
-      "victoires": ["domination", "economique", "score"],
-      "personnalites": ["conquerant", "batisseur", "marchand", "prudent"]
+      "duree_cible": [
+        100,
+        240
+      ],
+      "victoires": [
+        "domination",
+        "economique",
+        "score"
+      ],
+      "personnalites": [
+        "conquerant",
+        "batisseur",
+        "marchand",
+        "prudent"
+      ]
     },
     {
       "nom": "web_conquete",
       "actif": false,
-      "commande": ["./bin/equilibre", "--ia-match"],
+      "commande": [
+        "./bin/equilibre",
+        "--ia-match"
+      ],
       "dossier": "../web_conquete",
       "camps": 6,
       "tours_max": 240,
-      "duree_cible": [120, 240],
+      "duree_cible": [
+        120,
+        240
+      ],
       "limite_secondes": 1800,
-      "victoires": ["domination", "score"],
-      "personnalites": ["agressif", "expansionniste", "marchand", "prudent", "loyal", "opportuniste"]
+      "victoires": [
+        "domination",
+        "score"
+      ],
+      "personnalites": [
+        "agressif",
+        "expansionniste",
+        "marchand",
+        "prudent",
+        "loyal",
+        "opportuniste"
+      ]
     }
   ]
 }
