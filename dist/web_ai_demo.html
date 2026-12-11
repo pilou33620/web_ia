@@ -379,10 +379,71 @@
     };
   }
 
+
+  // ---------- Cerveau universel : le même pour tous les jeux ----------
+  /* Le jeu (son « adaptateur ») décrit la situation et les actions possibles dans un vocabulaire commun ;
+   * le cerveau décide selon la personnalité, les voisins, la voie de victoire et la prévision économique.
+   *
+   * obs = { stocks:{res}, revenus:{res net/tour}, besoins:{res|clé: 0..1}, voisins:[Voisin], progres:{voie:0..1},
+   *         menace:0..2, espace:0..1, reserve:{res:min}, budget:nb d'actions, bonus:{tag:+x} }
+   * actions = [{ nom, tags:['economie'|'science'|'militaire'|'defense'|'expansion'|'commerce'|'bonheur'|'infrastructure'|…],
+   *              cout:{res}, delta:{res/tour}, valeur:0..1 (qualité locale : emplacement, goût du profil…),
+   *              urgence:0..1 (besoin vital), executer:()=> un texte non vide si le jeu refuse, sinon réussi }]
+   * Renvoie { objectifs, attitudes, decisions:[{nom, score, statut}], faites, manque:{res: force du vœu bloqué} }. */
+  function objectifsDe(d, obs) {
+    const g = d.genes, { ajust, attitudes } = adapterAuxVoisins(d, obs.voisins || []);
+    const voies = Object.keys(obs.progres || {});
+    const vp = voies.length ? prioritesVictoire(d, obs.progres, voies) : {};
+    const o = {
+      economie: 0.4 + g.economie + ajust.economie + (vp.economique || 0) + 0.5 * (vp.score || 0),
+      science: 0.2 + g.science + ajust.science + 1.5 * (vp.science || 0),
+      militaire: 0.1 + g.agressivite + ajust.militaire + 1.5 * (vp.domination || 0),
+      defense: 0.15 + g.prudence * Math.min(2, obs.menace || 0) + ajust.defense,
+      expansion: g.expansion * (obs.espace ?? 1) + ajust.expansion,
+      commerce: 0.2 + g.commerce + (vp.economique || 0),
+      bonheur: 0.3 + 0.4 * g.prudence + 0.3 * g.economie,
+      infrastructure: 0.6 + 0.4 * g.prudence,
+    };
+    for (const k in obs.bonus || {}) o[k] = (o[k] ?? 0.5) + obs.bonus[k];
+    return { o, attitudes };
+  }
+  function deciderTour(dirigeant, obs, actions, opts = {}) {
+    const g = dirigeant.genes, { o, attitudes } = objectifsDe(dirigeant, obs);
+    const stocks = { ...(obs.stocks || {}) }, revenus = { ...(obs.revenus || {}) }, besoins = obs.besoins || {};
+    const reserve = {}; for (const k in obs.reserve || {}) reserve[k] = obs.reserve[k] * (0.5 + g.prudence);
+    const poidsDe = (a) => { const t = a.tags && a.tags.length ? a.tags : ['economie']; return Math.max(...t.map((x) => o[x] ?? 0.5)); };
+    const besoinProduit = (a) => { const p = Object.keys(a.delta || {}).filter((r) => a.delta[r] > 0); return p.length ? Math.max(...p.map((r) => besoins[r] ?? 0.3)) : 0.3; };
+    const cands = actions.map((a) => ({ ...a, poids: poidsDe(a) * (1 + 2 * (a.urgence || 0)),
+      considerations: [() => 0.3 + 0.7 * borne(a.valeur ?? 0.5), () => 0.4 + 0.6 * Math.max(besoinProduit(a), a.urgence || 0)] }));
+    const tries = evaluerUtilite(cands, {});
+    const decisions = [], budget = obs.budget ?? 1, horizon = opts.horizon ?? 10, manque = {}, garde = new Set();
+    let faites = 0;
+    for (const t of tries) {
+      if (faites >= budget) break;
+      const a = t.action, ligne = { nom: a.nom, score: t.score, statut: '' }; decisions.push(ligne);
+      const cout = a.cout || {}, manquants = Object.keys(cout).filter((r) => cout[r] > 0 && (stocks[r] ?? 0) < cout[r]);
+      if (manquants.length) { // on garde ces ressources pour ce vœu plus fort (au plus 2 vœux en attente)
+        for (const r of manquants) manque[r] = Math.max(manque[r] || 0, t.score);
+        if (garde.size < 2 * Object.keys(stocks).length) manquants.forEach((r) => garde.add(r));
+        ligne.statut = 'épargne pour (' + manquants.join(', ') + ')'; continue;
+      }
+      const gardees = Object.keys(cout).filter((r) => cout[r] > 0 && garde.has(r));
+      if (gardees.length) { ligne.statut = 'attend (' + gardees.join(', ') + ' gardé)'; continue; }
+      const p = projeterEconomie(stocks, revenus, { cout, revenus: a.delta }, horizon, reserve);
+      if (!p.ok) { ligne.statut = `refusé : ${p.pire.res} à ${p.pire.valeur} au tour +${p.pire.tour}`; continue; }
+      const r = a.executer ? a.executer() : '';
+      if (typeof r === 'string' && r) { ligne.statut = 'impossible : ' + r; continue; } // un texte = l'erreur du jeu
+      for (const k in cout) stocks[k] = (stocks[k] ?? 0) - cout[k];
+      for (const k in a.delta || {}) revenus[k] = (revenus[k] ?? 0) + a.delta[k];
+      ligne.statut = 'choisi'; faites++;
+    }
+    return { objectifs: o, attitudes, decisions, faites, manque };
+  }
+
   const WebAI = {
     rng, Tas, hex, CarteInfluence, courbes, borne, evaluerUtilite,
     GENES, DIRIGEANTS, creerDirigeant, adapterAuxVoisins, scoreEmplacement,
-    planifierGOAP, bt, mcts, formation, projeterEconomie, prioritesVictoire, creerEvolution,
+    planifierGOAP, bt, mcts, formation, projeterEconomie, prioritesVictoire, creerEvolution, objectifsDe, deciderTour,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = WebAI; else racine.WebAI = WebAI;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
@@ -424,7 +485,6 @@
   const NOMS_VILLES = ['Aurel', 'Bérac', 'Cassan', 'Doré', 'Estuaire', 'Faloise', 'Garonde', 'Hautval', 'Isle', 'Jarnac', 'Lirac', 'Marmande', 'Nérac', 'Ornon', 'Pessac', 'Quinsac', 'Rions', 'Sauve', 'Talence', 'Uzeste', 'Vayres', 'Yvrac'];
 
   const ajouter = (a, b, k = 1) => { for (const r in b) a[r] = (a[r] || 0) + b[r] * k; return a; };
-  const abordable = (stocks, cout) => Object.keys(cout).every((r) => (stocks[r] || 0) >= cout[r]);
 
   // ---------------------------------------------------------------- création
   function creerPartie(opts = {}) {
@@ -542,21 +602,16 @@
   function jouerIA(s, camp, danger) {
     const d = camp.dirigeant, g = d.genes, alea = s.alea;
     const voisins = observerVoisins(s, camp);
-    const { ajust, attitudes } = A.adapterAuxVoisins(d, voisins);
+    const { attitudes } = A.adapterAuxVoisins(d, voisins);
     camp.attitudes = attitudes;
-    const vp = A.prioritesVictoire(d, progresVictoire(s, camp), s.victoires);
     const mesVilles = villesDe(s, camp.id), mesArmees = armeesDe(s, camp.id), maForce = forceDe(s, camp.id);
     const menace = mesVilles.reduce((m, v) => Math.max(m, danger.lire(v.q, v.r)), 0) / (maForce + 15);
     const libres = sitesColonie(s, camp, danger).length;
     // objectifs stratégiques (utility de haut niveau)
-    const o = {
-      expansion: g.expansion * Math.min(1, libres / 6) * (mesVilles.length < 6 ? 1 : 0.3) + ajust.expansion,
-      economie: 0.4 + g.economie + ajust.economie + (vp.economique || 0) + 0.5 * (vp.score || 0),
-      science: 0.2 + g.science + ajust.science + 1.5 * (vp.science || 0),
-      militaire: 0.1 + g.agressivite + ajust.militaire + 1.5 * (vp.domination || 0),
-      defense: g.prudence * Math.min(2, menace) + ajust.defense,
-      commerce: 0.2 + g.commerce + (vp.economique || 0),
-    };
+    const obs = { stocks: camp.stocks, revenus: revenus(s, camp), voisins, menace, espace: Math.min(1, libres / 6) * (mesVilles.length < 6 ? 1 : 0.3),
+      progres: progresVictoire(s, camp), reserve: { nourriture: 8, or: 6 }, budget: 2 };
+    obs.progres = Object.fromEntries(s.victoires.map((v) => [v, obs.progres[v] || 0]));
+    const { o } = A.objectifsDe(d, obs);
     camp.objectifs = o;
 
     // ---- GOAP : campagne militaire si la guerre est une priorité
@@ -595,33 +650,11 @@
       for (const u of mesArmees) u.cible = v && danger.lire(v.q, v.r) > 5 ? { q: v.q, r: v.r, ville: null } : null;
     }
 
-    // ---- constructions : Utility AI + vérification de l'économie sur 10 tours
-    const decisions = []; let nbActions = 0;
-    for (let passe = 0; passe < 2; passe++) {
-      const rev = revenus(s, camp);
-      const cands = candidats(s, camp, o, rev, danger, boost);
-      const tries = A.evaluerUtilite(cands, { s, camp });
-      const reserve = { nourriture: 4 + 16 * g.prudence, or: 3 + 12 * g.prudence };
-      let fait = false;
-      for (const t of tries) {
-        const a = t.action;
-        if (decisions.some((x) => x.nom === a.nom)) continue;
-        const ligne = { nom: a.nom, score: t.score, statut: '' };
-        if (a.attendre) { ligne.statut = 'épargne'; decisions.push(ligne); break; }
-        if (!abordable(camp.stocks, a.cout)) {
-          const manque = Object.keys(a.cout).filter((r) => (camp.stocks[r] || 0) < a.cout[r]);
-          for (const r of manque) camp.manque[r] = Math.max(camp.manque[r] || 0, t.score); // le tour suivant : produire ce qui manque
-          ligne.statut = 'trop cher (' + manque.join(', ') + ')'; if (decisions.length < 12) decisions.push(ligne); continue;
-        }
-        const p = A.projeterEconomie(camp.stocks, rev, { cout: a.cout, revenus: a.delta }, 10, reserve);
-        if (!p.ok) { ligne.statut = `refusé : ${p.pire.res} à ${p.pire.valeur} au tour +${p.pire.tour}`; decisions.push(ligne); continue; }
-        a.appliquer(); ajouter(camp.stocks, a.cout, -1);
-        ligne.statut = 'choisi'; decisions.push(ligne); fait = true; nbActions++; break;
-      }
-      if (!fait) break;
-    }
-    camp.decisions = decisions;
-    for (const r in camp.manque) camp.manque[r] *= 0.7; // le besoin s'efface s'il n'est plus ressenti
+    // ---- constructions : le cerveau universel (Utility AI + prévision économique sur 10 tours)
+    const r = A.deciderTour(d, obs, candidats(s, camp, revenus(s, camp), danger, boost));
+    camp.decisions = r.decisions.slice(0, 12);
+    for (const k in camp.manque) camp.manque[k] *= 0.7; // le besoin s'efface s'il n'est plus ressenti
+    for (const k in r.manque) camp.manque[k] = Math.max(camp.manque[k] || 0, r.manque[k]); // le tour suivant : produire ce qui manque
 
     // ---- unités : Behavior Tree (+ MCTS pour décider d'attaquer, + formations)
     camp.traceBT = [];
@@ -676,7 +709,8 @@
     });
   }
 
-  function candidats(s, camp, o, rev, danger, boost) {
+  /* Les actions possibles, dans le vocabulaire du cerveau universel (tags, coût, effet par tour, valeur, urgence). */
+  function candidats(s, camp, rev, danger, boost) {
     const g = camp.dirigeant.genes, st = camp.stocks, res = [];
     const besoin = (r) => { const net = rev[r] || 0; return A.borne(net < 0 ? 1 : 1 - (st[r] + net * 8) / (st[r] + net * 8 + 60)); };
     const mesCases = [...s.cases.values()].filter((c) => c.prop === camp.id && !c.ville && !c.bat);
@@ -684,40 +718,34 @@
       const libres = mesCases.filter((c) => b.terrain.includes(c.t)); if (!libres.length) continue;
       let best = null, bv = -1; for (const c of libres) { const v = noteEmplacement(s, camp, c, danger); if (v > bv) { bv = v; best = c; } }
       const r0 = Object.keys(b.prod)[0];
-      res.push({ nom: `${nom} (${best.q},${best.r})`, poids: o[b.tag] * (boost[nom] || 1) * (1 + 2 * (camp.manque[r0] || 0)), cout: b.cout, delta: b.prod,
-        considerations: [() => besoin(r0), () => 0.4 + 0.6 * bv], appliquer: () => { best.bat = nom; } });
+      res.push({ nom: `${nom} (${best.q},${best.r})`, tags: [b.tag], cout: b.cout, delta: b.prod, valeur: bv,
+        urgence: Math.max(rev[r0] < 0 ? 0.8 : 0, camp.manque[r0] || 0) * (boost[nom] || 1), executer: () => { best.bat = nom; } });
     }
     for (const v of villesDe(s, camp.id)) for (const [nom, b] of Object.entries(BAT_VILLE)) {
       if (v.bats[nom] || (b.requiert && !v.bats[b.requiert])) continue;
-      const r0 = Object.keys(b.prod).find((k) => b.prod[k] > 0);
-      const plein = v.pop >= popMax(v) ? 1 : 0.2;
-      const cons = nom === 'maison' ? [() => plein, () => besoin('bois') < 0.9 ? 0.8 : 0.4]
-        : nom === 'caserne' ? [() => 0.5 + 0.5 * (boost.caserne ? 1 : g.agressivite), () => villesDe(s, camp.id).some((x) => x.bats.caserne) ? 0.15 : 0.8]
-        : nom === 'muraille' ? [() => A.borne(danger.lire(v.q, v.r) / 20 + g.prudence * 0.3), () => v.capitale ? 0.9 : 0.6]
-        : [() => (r0 ? besoin(r0) : 0.5) * 0.5 + 0.5, () => A.borne(v.pop / 6)];
-      res.push({ nom: `${nom} à ${v.nom}`, poids: o[b.tag] * (boost[nom] || 1), cout: b.cout, delta: b.prod, considerations: cons, appliquer: () => { v.bats[nom] = true; if (nom === 'muraille') v.pv = pvMax(v); } });
+      const valeur = nom === 'maison' ? (v.pop >= popMax(v) ? 1 : 0.2)
+        : nom === 'caserne' ? (villesDe(s, camp.id).some((x) => x.bats.caserne) ? 0.1 : 0.4 + 0.6 * g.agressivite)
+        : nom === 'muraille' ? A.borne(danger.lire(v.q, v.r) / 20 + g.prudence * 0.3) * (v.capitale ? 1 : 0.7)
+        : A.borne(v.pop / 6);
+      res.push({ nom: `${nom} à ${v.nom}`, tags: [b.tag], cout: b.cout, delta: b.prod, valeur, urgence: boost[nom] ? 0.8 : 0,
+        executer: () => { v.bats[nom] = true; if (nom === 'muraille') v.pv = pvMax(v); } });
     }
     const caserne = villesDe(s, camp.id).find((v) => v.bats.caserne);
-    if (caserne) res.push({ nom: 'recruter une armée', poids: Math.max(o.militaire, o.defense) * (boost.armee || 1), cout: ARMEE.cout, delta: ARMEE.entretien,
-      considerations: [() => 1 - A.borne(armeesDe(s, camp.id).length / 8), () => 0.5 + 0.5 * A.borne(Math.max(o.militaire, o.defense) - 0.5)],
-      appliquer: () => s.unites.push({ id: s.idSuivant++, type: 'armee', prop: camp.id, q: caserne.q, r: caserne.r, force: ARMEE.force, cible: null }) });
+    if (caserne) res.push({ nom: 'recruter une armée', tags: ['militaire', 'defense'], cout: ARMEE.cout, delta: ARMEE.entretien,
+      valeur: 1 - A.borne(armeesDe(s, camp.id).length / 8), urgence: boost.armee ? 0.8 : 0,
+      executer: () => { s.unites.push({ id: s.idSuivant++, type: 'armee', prop: camp.id, q: caserne.q, r: caserne.r, force: ARMEE.force, cible: null }); } });
     const vc = villesDe(s, camp.id).filter((v) => v.pop >= 3).sort((a, b) => b.pop - a.pop)[0];
-    const enRoute = s.unites.some((u) => u.prop === camp.id && u.type === 'colon');
-    if (vc && !enRoute) {
+    if (vc && !s.unites.some((u) => u.prop === camp.id && u.type === 'colon')) {
       const sites = sitesColonie(s, camp, danger);
       if (sites.length) {
         let best = null, bv = -1; for (const c of sites) { const v = noteEmplacement(s, camp, c, danger); if (v > bv) { bv = v; best = c; } }
-        res.push({ nom: `colon vers (${best.q},${best.r})`, poids: o.expansion, cout: COLON.cout, delta: {},
-          considerations: [() => 0.3 + 0.7 * bv, () => A.borne((vc.pop - 2) / 4)],
-          appliquer: () => { vc.pop--; s.unites.push({ id: s.idSuivant++, type: 'colon', prop: camp.id, q: vc.q, r: vc.r, cible: { q: best.q, r: best.r } }); } });
+        res.push({ nom: `colon vers (${best.q},${best.r})`, tags: ['expansion'], cout: COLON.cout, delta: {}, valeur: bv * A.borne((vc.pop - 1) / 4),
+          executer: () => { vc.pop--; s.unites.push({ id: s.idSuivant++, type: 'colon', prop: camp.id, q: vc.q, r: vc.r, cible: { q: best.q, r: best.r } }); } });
       }
     }
-    if (villesDe(s, camp.id).some((v) => v.bats.marche)) for (const r of ['bois', 'pierre', 'nourriture']) {
-      res.push({ nom: `acheter du ${r}`, poids: o.commerce * (0.3 + 2 * (camp.manque[r] || 0)), cout: { or: 12, [r]: -6 }, delta: {},
-        considerations: [() => besoin(r), () => A.borne(st.or / 200)], appliquer: () => {} });
-    }
-    res.push({ nom: 'épargner', poids: 0.12 + 0.2 * g.prudence, attendre: true, considerations: [() => 1] });
-    return res;
+    if (villesDe(s, camp.id).some((v) => v.bats.marche)) for (const r of ['bois', 'pierre', 'nourriture'])
+      res.push({ nom: `acheter du ${r}`, tags: ['commerce'], cout: { or: 12, [r]: -6 }, delta: {}, valeur: besoin(r) * A.borne(st.or / 200), urgence: camp.manque[r] || 0, executer: () => {} });
+    return res.map((a) => ({ ...a, executer: () => { a.executer(); ajouter(camp.stocks, a.cout, -1); } })); // le jeu paie, le cerveau ne fait que choisir
   }
   const popMax = (v) => 4 + (v.bats.maison ? BAT_VILLE.maison.popMax : 0) + (v.capitale ? 2 : 0);
 

@@ -318,10 +318,78 @@
     };
   }
 
+
+  // ---------- Cerveau universel : le même pour tous les jeux ----------
+  /* Le jeu (son « adaptateur ») décrit la situation et les actions possibles dans un vocabulaire commun ;
+   * le cerveau décide selon la personnalité, les voisins, la voie de victoire et la prévision économique.
+   *
+   * obs = { stocks:{res}, revenus:{res net/tour}, besoins:{res|clé: 0..1}, voisins:[Voisin], progres:{voie:0..1},
+   *         menace:0..2, espace:0..1, reserve:{res:min}, budget:nb d'actions, seuil:score minimal, bonus:{tag:+x} }
+   * actions = [{ nom, tags:['economie'|'science'|'militaire'|'defense'|'expansion'|'commerce'|'bonheur'|'infrastructure'|…],
+   *              cout:{res}, delta:{res/tour}, valeur:0..1 (qualité locale : emplacement, goût du profil…),
+   *              urgence:0..1 (besoin vital), executer:()=> un texte non vide si le jeu refuse, sinon réussi }]
+   * Renvoie { objectifs, attitudes, decisions:[{nom, score, statut}], faites, manque:{res: force du vœu bloqué} }. */
+  function objectifsDe(d, obs) {
+    const g = d.genes, { ajust, attitudes } = adapterAuxVoisins(d, obs.voisins || []);
+    const voies = Object.keys(obs.progres || {});
+    const vp = voies.length ? prioritesVictoire(d, obs.progres, voies) : {};
+    const o = {
+      economie: 0.4 + g.economie + ajust.economie + (vp.economique || 0) + 0.5 * (vp.score || 0),
+      science: 0.2 + g.science + ajust.science + 1.5 * (vp.science || 0),
+      militaire: 0.1 + g.agressivite + ajust.militaire + 1.5 * (vp.domination || 0),
+      defense: 0.15 + g.prudence * Math.min(2, obs.menace || 0) + ajust.defense,
+      expansion: g.expansion * (obs.espace ?? 1) + ajust.expansion,
+      commerce: 0.2 + g.commerce + (vp.economique || 0),
+      bonheur: 0.3 + 0.4 * g.prudence + 0.3 * g.economie,
+      infrastructure: 0.6 + 0.4 * g.prudence,
+    };
+    for (const k in obs.bonus || {}) o[k] = (o[k] ?? 0.5) + obs.bonus[k];
+    return { o, attitudes };
+  }
+  function deciderTour(dirigeant, obs, actions, opts = {}) {
+    const g = dirigeant.genes, { o, attitudes } = objectifsDe(dirigeant, obs);
+    const stocks = { ...(obs.stocks || {}) }, revenus = { ...(obs.revenus || {}) }, besoins = obs.besoins || {};
+    const reserve = {}; for (const k in obs.reserve || {}) reserve[k] = obs.reserve[k] * (0.5 + g.prudence);
+    const max = Math.max(...Object.values(o), 1e-9); // priorités relatives : la personnalité départage, l'urgence vitale passe devant
+    const poidsDe = (a) => { const t = a.tags && a.tags.length ? a.tags : ['economie']; return 0.4 + Math.max(...t.map((x) => (o[x] ?? 0.5) / max)) + 2.5 * (a.urgence || 0); };
+    const besoinProduit = (a) => { const p = Object.keys(a.delta || {}).filter((r) => a.delta[r] > 0); return p.length ? Math.max(...p.map((r) => besoins[r] ?? 0.3)) : 0.3; };
+    const cands = actions.map((a) => ({ ...a, poids: poidsDe(a),
+      considerations: [() => 0.3 + 0.7 * borne(a.valeur ?? 0.5), () => 0.4 + 0.6 * Math.max(besoinProduit(a), a.urgence || 0)] }));
+    const tries = evaluerUtilite(cands, {});
+    const decisions = [], budget = obs.budget ?? 1, horizon = opts.horizon ?? 10, manque = {}, garde = new Set();
+    let faites = 0;
+    for (const t of tries) {
+      if (faites >= budget) break;
+      if (t.score < (obs.seuil || 0)) break; // le reste ne vaut pas la dépense ce tour-ci
+      const a = t.action, ligne = { nom: a.nom, score: t.score, statut: '' }; decisions.push(ligne);
+      const cout = a.cout || {}, manquants = Object.keys(cout).filter((r) => cout[r] > 0 && (stocks[r] ?? 0) < cout[r]);
+      if (manquants.length) { // on garde ces ressources pour ce vœu plus fort (au plus 2 vœux en attente)
+        for (const r of manquants) manque[r] = Math.max(manque[r] || 0, t.score);
+        if (garde.size < 2 * Object.keys(stocks).length) manquants.forEach((r) => garde.add(r));
+        ligne.statut = 'épargne pour (' + manquants.join(', ') + ')'; continue;
+      }
+      const gardees = Object.keys(cout).filter((r) => cout[r] > 0 && garde.has(r));
+      if (gardees.length) { ligne.statut = 'attend (' + gardees.join(', ') + ' gardé)'; continue; }
+      const p = projeterEconomie(stocks, revenus, { cout, revenus: a.delta }, horizon, reserve);
+      if (!p.ok && p.pire.tour === 0) { // payable, mais on passerait sous la réserve dès maintenant : on épargne pour lui plutôt que de dépenser ailleurs
+        manque[p.pire.res] = Math.max(manque[p.pire.res] || 0, t.score); garde.add(p.pire.res);
+        ligne.statut = `épargne pour (${p.pire.res} sous la réserve)`; continue;
+      }
+      if (!p.ok) { ligne.statut = `refusé : ${p.pire.res} à ${p.pire.valeur} au tour +${p.pire.tour}`; continue; }
+      const r = a.executer ? a.executer() : '';
+      if (typeof r === 'string' && r) { ligne.statut = 'impossible : ' + r; continue; } // un texte = l'erreur du jeu
+      for (const k in cout) stocks[k] = (stocks[k] ?? 0) - cout[k];
+      for (const k in a.delta || {}) revenus[k] = (revenus[k] ?? 0) + a.delta[k];
+      ligne.statut = 'choisi'; faites++;
+    }
+    return { objectifs: o, attitudes, decisions, faites, manque };
+  }
+
   const WebAI = {
     rng, Tas, hex, CarteInfluence, courbes, borne, evaluerUtilite,
     GENES, DIRIGEANTS, creerDirigeant, adapterAuxVoisins, scoreEmplacement,
-    planifierGOAP, bt, mcts, formation, projeterEconomie, prioritesVictoire, creerEvolution,
+    planifierGOAP, bt, mcts, formation, projeterEconomie, prioritesVictoire, creerEvolution, objectifsDe, deciderTour,
   };
-  if (typeof module !== 'undefined' && module.exports) module.exports = WebAI; else racine.WebAI = WebAI;
+  racine.WebAI = WebAI; // (global : utilisable en <script>, en module ES et en CommonJS)
+  if (typeof module !== 'undefined' && module.exports) module.exports = WebAI;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
