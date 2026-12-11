@@ -29,3 +29,12 @@ auto-infligées. Les gènes restent à ±`ecart_caractere` (0,25) de la personna
 ## Sortie
 `profils/<jeu>.json` → `{ "profils": { "conquerant": { gènes… }, … } }`, réécrit à chaque génération.
 Le jeu le lit au lancement (`Dirigeant::appliquer_profil` en Rust, `Object.assign(dirigeant.genes, profil)` en JS).
+
+## Déclarer un jeu dans entrainement.json
+```json
+{ "nom": "web_cites", "depot": "https://github.com/pilou33620/web_game", "branche": "ia-universelle",
+  "preparer": ["cargo", "build", "--release"], "dossier": ".", "commande": ["node", "web_cites/ia-match.mjs"],
+  "profils_vers": "web_cites/profils_ia.json", "camps": 4, "tours_max": 120, "personnalites": ["batisseur", "…"] }
+```
+`depot` : web_ia le clone dans `jeux/` puis le met à jour à chaque cycle ; `dossier`, `commande` et `profils_vers` sont relatifs à ce clone.
+Sans `depot`, ils sont relatifs au dossier de `entrainement.json`.

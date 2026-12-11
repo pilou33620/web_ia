@@ -46,7 +46,7 @@
         "node",
         "web_cites/ia-match.mjs"
       ],
-      "dossier": "../web_game",
+      "dossier": ".",
       "camps": 4,
       "tours_max": 120,
       "duree_cible": [
@@ -65,15 +65,17 @@
         "prudent"
       ],
       "limite_secondes": 300,
-      "profils_vers": "web_cites/profils_ia.json"
+      "profils_vers": "web_cites/profils_ia.json",
+      "depot": "https://github.com/pilou33620/web_game",
+      "branche": "ia-universelle"
     },
     {
       "nom": "web_royaumes",
       "actif": false,
       "commande": [
-        "./bin/ia-match"
+        "./target/release/ia-match"
       ],
-      "dossier": "../web_royaumes",
+      "dossier": ".",
       "camps": 4,
       "tours_max": 240,
       "duree_cible": [
@@ -90,16 +92,23 @@
         "batisseur",
         "marchand",
         "prudent"
+      ],
+      "depot": "https://github.com/pilou33620/web_royaumes",
+      "branche": "main",
+      "preparer": [
+        "cargo",
+        "build",
+        "--release"
       ]
     },
     {
       "nom": "web_conquete",
       "actif": false,
       "commande": [
-        "./bin/equilibre",
+        "./target/release/equilibre",
         "--ia-match"
       ],
-      "dossier": "../web_conquete",
+      "dossier": ".",
       "camps": 6,
       "tours_max": 240,
       "duree_cible": [
@@ -118,6 +127,13 @@
         "prudent",
         "loyal",
         "opportuniste"
+      ],
+      "depot": "https://github.com/pilou33620/web_conquete",
+      "branche": "main",
+      "preparer": [
+        "cargo",
+        "build",
+        "--release"
       ]
     }
   ]
