@@ -1,0 +1,18 @@
+[package]
+name = "web_ai"
+version = "0.1.0"
+edition = "2021"
+description = "Moteur d'IA générique pour jeux de stratégie (hexagones) + entraîneur génétique"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "entrainer"
+path = "src/bin/entrainer.rs"
+
+[dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = 3

@@ -1,0 +1,972 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>web_ai — démo des IA</title>
+<style>
+  :root { --fond:#10161c; --panneau:#18212a; --ligne:#2a3642; --texte:#e6edf3; --doux:#8b9aa8; --accent:#5fb3ff; }
+  * { box-sizing:border-box; }
+  body { display:flex; flex-direction:column; height:100vh; margin:0; font:14px/1.4 system-ui,-apple-system,sans-serif; background:var(--fond); color:var(--texte); }
+  header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:8px 12px; background:var(--panneau); border-bottom:1px solid var(--ligne); }
+  header h1 { font-size:16px; margin:0 8px 0 0; }
+  button, select, input { font:inherit; color:var(--texte); background:#22303c; border:1px solid var(--ligne); border-radius:6px; padding:5px 9px; }
+  button:hover { border-color:var(--accent); cursor:pointer; }
+  label { color:var(--doux); font-size:13px; }
+  main { flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) 380px; }
+  #zone { position:relative; overflow:hidden; }
+  canvas { width:100%; height:100%; display:block; }
+  #bandeau { position:absolute; left:10px; top:10px; background:#000a; padding:6px 10px; border-radius:6px; }
+  aside { background:var(--panneau); border-left:1px solid var(--ligne); overflow:auto; padding:10px; }
+  .onglets { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:8px; }
+  .onglets button { padding:4px 8px; border-left:5px solid; }
+  .onglets button.actif { background:#2d3f50; }
+  h3 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--doux); margin:12px 0 4px; }
+  .barre { display:flex; align-items:center; gap:6px; font-size:12px; }
+  .barre span:first-child { width:90px; color:var(--doux); }
+  .barre i { display:block; height:8px; background:var(--accent); border-radius:4px; }
+  .dec { font-size:12px; padding:2px 0; border-bottom:1px dashed var(--ligne); display:flex; justify-content:space-between; gap:6px; }
+  .ok { color:#6fdc8c; } .non { color:#ff8b8b; } .gris { color:var(--doux); }
+  ol { margin:0; padding-left:20px; font-size:12px; }
+  #journal { font-size:12px; color:var(--doux); max-height:140px; overflow:auto; }
+  #entrainement { font-size:12px; }
+  @media (max-width: 800px) { body { height:auto; } main { grid-template-columns:1fr; height:auto; } #zone { height:62vh; } aside { border-left:0; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>🧠 web_ai</h1>
+  <button id="bLecture">▶︎ Lecture</button>
+  <button id="bTour">Tour +1</button>
+  <label>Vitesse <input id="vitesse" type="range" min="1" max="20" value="6"></label>
+  <label>Graine <input id="graine" type="number" value="1" style="width:70px"></label>
+  <label>Camps <select id="nbCamps"><option>2</option><option>3</option><option selected>4</option><option>5</option><option>6</option></select></label>
+  <label><input type="checkbox" class="vic" value="domination" checked> Domination</label>
+  <label><input type="checkbox" class="vic" value="economique" checked> Économique</label>
+  <label><input type="checkbox" class="vic" value="science" checked> Science</label>
+  <label><input type="checkbox" class="vic" value="score" checked> Score (200 tours)</label>
+  <button id="bNouvelle">Nouvelle partie</button>
+  <button id="bEntrainer">🧬 Équilibrer (génétique)</button>
+</header>
+<main>
+  <div id="zone"><canvas id="carte"></canvas><div id="bandeau"></div></div>
+  <aside>
+    <div class="onglets" id="onglets"></div>
+    <div id="fiche"></div>
+    <h3>Journal</h3><div id="journal"></div>
+    <h3>Entraînement</h3><div id="entrainement" class="gris">Joue des parties entre IA et ajuste les gènes de chaque dirigeant pour des parties serrées (même outil que l'entraîneur du Mac mini, en petit).</div>
+  </aside>
+</main>
+<script>
+/* web_ai.js — moteur d'IA générique pour jeux de stratégie (hexagones).
+ * Briques : hasard reproductible, hexagones + A*, cartes d'influence, Utility AI,
+ * dirigeants (personnalités + agendas façon Civ 6), adaptation aux voisins,
+ * GOAP, Behavior Trees, MCTS, formations, prévision économique, conditions de victoire,
+ * algorithme génétique.
+ * Aucune dépendance. Utilisable en <script> (global WebAI) ou en module Node (require). */
+(function (racine) {
+  'use strict';
+
+  // ---------- Hasard reproductible (xorshift32) ----------
+  function rng(graine) {
+    let s = (graine >>> 0) || 0x9e3779b9;
+    const f = () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
+    f.entier = (n) => Math.floor(f() * n);
+    f.choix = (t) => t[Math.floor(f() * t.length)];
+    return f;
+  }
+
+  // ---------- Tas binaire (file de priorité) ----------
+  class Tas {
+    constructor() { this.t = []; }
+    get taille() { return this.t.length; }
+    pousser(p, v) {
+      const t = this.t; t.push([p, v]); let i = t.length - 1;
+      while (i > 0) { const j = (i - 1) >> 1; if (t[j][0] <= t[i][0]) break; [t[i], t[j]] = [t[j], t[i]]; i = j; }
+    }
+    extraire() {
+      const t = this.t, haut = t[0], bas = t.pop();
+      if (t.length) {
+        t[0] = bas; let i = 0;
+        for (;;) {
+          const g = 2 * i + 1, d = g + 1; let m = i;
+          if (g < t.length && t[g][0] < t[m][0]) m = g;
+          if (d < t.length && t[d][0] < t[m][0]) m = d;
+          if (m === i) break; [t[i], t[m]] = [t[m], t[i]]; i = m;
+        }
+      }
+      return haut[1];
+    }
+  }
+
+  // ---------- Hexagones (coordonnées axiales q,r) ----------
+  const DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
+  const hex = {
+    DIRS,
+    cle: (q, r) => q + ',' + r,
+    voisins: (q, r) => DIRS.map(([dq, dr]) => [q + dq, r + dr]),
+    distance: (aq, ar, bq, br) => (Math.abs(aq - bq) + Math.abs(ar - br) + Math.abs(aq + ar - bq - br)) / 2,
+    anneau(q, r, rayon) { // cases à distance exacte `rayon`
+      if (rayon === 0) return [[q, r]];
+      const res = []; let cq = q + DIRS[4][0] * rayon, cr = r + DIRS[4][1] * rayon;
+      for (let i = 0; i < 6; i++) for (let j = 0; j < rayon; j++) { res.push([cq, cr]); cq += DIRS[i][0]; cr += DIRS[i][1]; }
+      return res;
+    },
+    zone(q, r, rayon) { const res = []; for (let k = 0; k <= rayon; k++) res.push(...hex.anneau(q, r, k)); return res; },
+    /* A* : cout(de, vers) renvoie un coût > 0 ou Infinity (infranchissable). Renvoie [[q,r],...] ou null. */
+    aEtoile(depart, but, cout, maxNoeuds = 5000) {
+      const [bq, br] = but, kb = hex.cle(bq, br);
+      const ouvert = new Tas(), g = new Map(), parent = new Map();
+      const k0 = hex.cle(depart[0], depart[1]);
+      g.set(k0, 0); ouvert.pousser(0, depart);
+      let n = 0;
+      while (ouvert.taille && n++ < maxNoeuds) {
+        const c = ouvert.extraire(), kc = hex.cle(c[0], c[1]);
+        if (kc === kb) { const ch = [c]; let k = kc; while (parent.has(k)) { const p = parent.get(k); ch.push(p); k = hex.cle(p[0], p[1]); } return ch.reverse(); }
+        for (const v of hex.voisins(c[0], c[1])) {
+          const cv = cout(c, v); if (!isFinite(cv)) continue;
+          const kv = hex.cle(v[0], v[1]), ng = g.get(kc) + cv;
+          if (ng < (g.has(kv) ? g.get(kv) : Infinity)) { g.set(kv, ng); parent.set(kv, c); ouvert.pousser(ng + hex.distance(v[0], v[1], bq, br), v); }
+        }
+      }
+      return null;
+    },
+  };
+
+  // ---------- Carte d'influence (danger, valeur, contrôle...) ----------
+  class CarteInfluence {
+    constructor() { this.v = new Map(); }
+    effacer() { this.v.clear(); }
+    /* Propage `valeur` autour de (q,r) : décroissance linéaire jusqu'à `rayon`. */
+    ajouter(q, r, valeur, rayon) {
+      for (let k = 0; k <= rayon; k++) {
+        const f = valeur * (1 - k / (rayon + 1));
+        for (const [a, b] of hex.anneau(q, r, k)) { const c = hex.cle(a, b); this.v.set(c, (this.v.get(c) || 0) + f); }
+      }
+    }
+    lire(q, r) { return this.v.get(hex.cle(q, r)) || 0; }
+  }
+
+  // ---------- Utility AI ----------
+  const courbes = {
+    lineaire: (x) => x,
+    inverse: (x) => 1 - x,
+    carre: (x) => x * x,
+    racine: (x) => Math.sqrt(x),
+    logistique: (x, pente = 10, milieu = 0.5) => 1 / (1 + Math.exp(-pente * (x - milieu))),
+  };
+  const borne = (x) => Math.max(0, Math.min(1, x));
+  /* actions : [{nom, poids, considerations:[(ctx)=>0..1], ...}]. Produit compensé (méthode Dave Mark)
+   * pour ne pas écraser les actions qui ont beaucoup de considérations. Renvoie la liste triée. */
+  function evaluerUtilite(actions, ctx) {
+    const res = actions.map((a) => {
+      const cs = a.considerations || [];
+      let s = 1; const detail = [];
+      for (const c of cs) { const v = borne(c(ctx)); detail.push(v); s *= v; }
+      if (cs.length > 1) { const mod = 1 - 1 / cs.length; s = s + (1 - s) * mod * s; } // compensation
+      return { action: a, score: s * (a.poids == null ? 1 : a.poids), detail };
+    });
+    return res.sort((x, y) => y.score - x.score);
+  }
+
+  // ---------- Dirigeants : personnalités + agendas (façon Civ 6) ----------
+  // Gènes (0..1) : agressivite, expansion, economie, science, prudence, commerce
+  const GENES = ['agressivite', 'expansion', 'economie', 'science', 'prudence', 'commerce'];
+  /* Chaque dirigeant : gènes + agenda (ce qu'il aime / déteste chez ses voisins)
+   * + préférences de placement (terrains, distance au cœur, proximité des frontières). */
+  const DIRIGEANTS = {
+    conquerant: {
+      nom: 'Le Conquérant', genes: { agressivite: 0.9, expansion: 0.6, economie: 0.4, science: 0.2, prudence: 0.25, commerce: 0.2 },
+      agenda: { nom: 'Loi du plus fort', aime: 'armee_forte', deteste: 'voisin_faible' },
+      placement: { terrains: { plaine: 1, colline: 0.8 }, versFrontiere: 0.8, compacite: 0.2 },
+    },
+    batisseur: {
+      nom: 'La Bâtisseuse', genes: { agressivite: 0.2, expansion: 0.4, economie: 0.9, science: 0.4, prudence: 0.7, commerce: 0.4 },
+      agenda: { nom: 'Cité parfaite', aime: 'paix', deteste: 'armee_proche' },
+      placement: { terrains: { plaine: 1, foret: 0.7, colline: 0.6 }, versFrontiere: 0, compacite: 0.9 },
+    },
+    marchand: {
+      nom: 'Le Marchand', genes: { agressivite: 0.15, expansion: 0.6, economie: 0.7, science: 0.3, prudence: 0.5, commerce: 0.95 },
+      agenda: { nom: 'Routes de l\'or', aime: 'riche', deteste: 'guerre_contre_moi' },
+      placement: { terrains: { plaine: 0.8, montagne: 0.9, eau: 1 }, versFrontiere: 0.3, compacite: 0.4 },
+    },
+    savant: {
+      nom: 'La Savante', genes: { agressivite: 0.1, expansion: 0.35, economie: 0.5, science: 0.95, prudence: 0.6, commerce: 0.4 },
+      agenda: { nom: 'Lumières', aime: 'savant', deteste: 'conquerant' },
+      placement: { terrains: { colline: 1, montagne: 0.9, plaine: 0.6 }, versFrontiere: 0, compacite: 0.7 },
+    },
+    colon: {
+      nom: 'Le Pionnier', genes: { agressivite: 0.35, expansion: 0.95, economie: 0.6, science: 0.3, prudence: 0.4, commerce: 0.5 },
+      agenda: { nom: 'Nouvelle frontière', aime: 'petit', deteste: 'grand_territoire' },
+      placement: { terrains: { plaine: 1, foret: 0.8 }, versFrontiere: 0.6, compacite: 0.1 },
+    },
+    prudent: {
+      nom: 'Le Gardien', genes: { agressivite: 0.3, expansion: 0.3, economie: 0.6, science: 0.5, prudence: 0.95, commerce: 0.3 },
+      agenda: { nom: 'Forteresse', aime: 'paix', deteste: 'armee_proche' },
+      placement: { terrains: { colline: 1, montagne: 0.7, plaine: 0.7 }, versFrontiere: 0, compacite: 1 },
+    },
+  };
+  function creerDirigeant(base, variation = 0, alea = Math.random) {
+    const d = typeof base === 'string' ? DIRIGEANTS[base] : base;
+    const genes = {};
+    for (const g of GENES) genes[g] = borne((d.genes[g] ?? 0.5) + (alea() * 2 - 1) * variation);
+    return { ...d, genes, placement: d.placement || { terrains: {}, versFrontiere: 0.3, compacite: 0.5 } };
+  }
+
+  /* Adaptation aux voisins : chaque voisin observé {id, armee, richesse, science, territoire, distance, attaqueMoi, estConquerant}
+   * (valeurs relatives à moi : ratio voisin / moi). Renvoie des bonus de priorités + l'attitude envers chacun. */
+  function adapterAuxVoisins(dirigeant, voisins) {
+    const g = dirigeant.genes, ajust = { militaire: 0, defense: 0, economie: 0, science: 0, expansion: 0 }, attitudes = {};
+    for (const v of voisins) {
+      const proche = borne(1 - v.distance / 12);
+      // Réflexes communs à tous les dirigeants (pondérés par leurs gènes)
+      if (v.armee > 1.2) ajust.defense += proche * (v.armee - 1) * (0.5 + g.prudence);             // voisin menaçant → se protéger
+      if (v.armee < 0.6) ajust.militaire += proche * (0.6 - v.armee) * 2 * g.agressivite;          // voisin faible → opportunisme
+      if (v.richesse > 1.3) ajust.economie += 0.3 * (v.richesse - 1) * (1 - g.agressivite);        // course à la richesse
+      if (v.science > 1.3) ajust.science += 0.3 * (v.science - 1) * g.science;                      // course aux sciences
+      if (v.territoire > 1.3) ajust.expansion += 0.4 * g.expansion;                                 // ne pas se laisser enfermer
+      if (v.attaqueMoi) { ajust.defense += 0.6; ajust.militaire += 0.4 * (g.agressivite + 0.3); }
+      // Agenda : sympathie / hostilité envers ce voisin
+      const a = dirigeant.agenda || {}; let rel = 0;
+      const test = { armee_forte: v.armee > 1.1, voisin_faible: v.armee < 0.7, paix: !v.attaqueMoi && v.armee < 1, armee_proche: v.armee > 1 && proche > 0.4,
+        riche: v.richesse > 1.1, guerre_contre_moi: v.attaqueMoi, savant: v.science > 1.1, conquerant: v.estConquerant, petit: v.territoire < 0.9, grand_territoire: v.territoire > 1.2 };
+      if (test[a.aime]) rel += 0.5; if (test[a.deteste]) rel -= 0.7; if (v.attaqueMoi) rel -= 0.5;
+      attitudes[v.id] = Math.max(-1, Math.min(1, rel));
+      if (attitudes[v.id] < -0.4) ajust.militaire += 0.3 * proche * (0.4 + g.agressivite);         // hostilité → préparation
+    }
+    for (const k in ajust) ajust[k] = Math.min(1.5, ajust[k]);
+    return { ajust, attitudes };
+  }
+
+  /* Score d'un emplacement selon la personnalité. ctx = {terrain, voisinage:[terrains], distCoeur, distFrontiere, danger} */
+  function scoreEmplacement(dirigeant, ctx) {
+    const p = dirigeant.placement, t = p.terrains || {};
+    const sol = ctx.voisinage.reduce((s, x) => s + (t[x] || 0.2), t[ctx.terrain] || 0.2) / (ctx.voisinage.length + 1);
+    const compact = 1 - borne(ctx.distCoeur / 8);
+    const frontiere = 1 - borne(ctx.distFrontiere / 8);
+    const surete = 1 - borne(ctx.danger / 30) * dirigeant.genes.prudence;
+    return sol * (0.5 + 0.5 * (p.compacite * compact + (1 - p.compacite))) * (0.6 + 0.4 * (p.versFrontiere * frontiere + (1 - p.versFrontiere) * (1 - frontiere))) * surete;
+  }
+
+  // ---------- GOAP (planification par objectifs) ----------
+  /* actions : [{nom, cout, pre:(etat)=>bool, eff:(etat)=>nouvelEtat}], but:(etat)=>bool. Dijkstra/A* sur les états. */
+  function planifierGOAP(etat, but, actions, maxProfondeur = 8, maxNoeuds = 3000) {
+    const tas = new Tas(); tas.pousser(0, { etat, plan: [], cout: 0 });
+    const vus = new Set(); let n = 0;
+    while (tas.taille && n++ < maxNoeuds) {
+      const c = tas.extraire();
+      if (but(c.etat)) return c.plan;
+      const k = JSON.stringify(c.etat); if (vus.has(k)) continue; vus.add(k);
+      if (c.plan.length >= maxProfondeur) continue;
+      for (const a of actions) if (a.pre(c.etat)) {
+        const cout = c.cout + (a.cout || 1);
+        tas.pousser(cout, { etat: a.eff({ ...c.etat }), plan: [...c.plan, a.nom], cout });
+      }
+    }
+    return null;
+  }
+
+  // ---------- Behavior Trees ----------
+  const SUCCES = 'succes', ECHEC = 'echec', EN_COURS = 'en_cours';
+  const bt = {
+    SUCCES, ECHEC, EN_COURS,
+    sequence: (...enf) => (ctx) => { for (const e of enf) { const r = e(ctx); if (r !== SUCCES) return r; } return SUCCES; },
+    selecteur: (...enf) => (ctx) => { for (const e of enf) { const r = e(ctx); if (r !== ECHEC) return r; } return ECHEC; },
+    condition: (f, nom) => (ctx) => { const ok = !!f(ctx); if (ctx.trace && nom) ctx.trace.push((ok ? '✓ ' : '✗ ') + nom); return ok ? SUCCES : ECHEC; },
+    action: (f, nom) => (ctx) => { const r = f(ctx); if (ctx.trace && nom) ctx.trace.push('→ ' + nom); return r || SUCCES; },
+    inverseur: (e) => (ctx) => { const r = e(ctx); return r === SUCCES ? ECHEC : r === ECHEC ? SUCCES : r; },
+  };
+
+  // ---------- MCTS (UCT) ----------
+  /* jeu : {coups(s), jouer(s,coup,alea)->s', fini(s), recompense(s, joueur)->0..1, joueur(s)} */
+  function mcts(jeu, etat, iterations, alea = Math.random, c = 1.4, maxRollout = 50) {
+    const racineN = { s: etat, coup: null, parent: null, enfants: [], restants: jeu.coups(etat).slice(), n: 0, w: 0 };
+    for (let i = 0; i < iterations; i++) {
+      let nd = racineN;
+      while (!nd.restants.length && nd.enfants.length) { // sélection
+        let best = null, bv = -Infinity;
+        for (const e of nd.enfants) { const v = e.w / e.n + c * Math.sqrt(Math.log(nd.n) / e.n); if (v > bv) { bv = v; best = e; } }
+        nd = best;
+      }
+      if (nd.restants.length && !jeu.fini(nd.s)) { // expansion
+        const coup = nd.restants.splice(Math.floor(alea() * nd.restants.length), 1)[0];
+        const s2 = jeu.jouer(nd.s, coup, alea);
+        const enf = { s: s2, coup, parent: nd, enfants: [], restants: jeu.fini(s2) ? [] : jeu.coups(s2).slice(), n: 0, w: 0 };
+        nd.enfants.push(enf); nd = enf;
+      }
+      let s = nd.s, k = 0; // simulation aléatoire
+      while (!jeu.fini(s) && k++ < maxRollout) { const cs = jeu.coups(s); s = jeu.jouer(s, cs[Math.floor(alea() * cs.length)], alea); }
+      for (let x = nd; x; x = x.parent) { // rétro-propagation (récompense du point de vue de celui qui a joué le coup)
+        x.n++; if (x.parent) x.w += jeu.recompense(s, jeu.joueur(x.parent.s));
+      }
+    }
+    const stats = racineN.enfants.map((e) => ({ coup: e.coup, visites: e.n, valeur: e.n ? e.w / e.n : 0 })).sort((a, b) => b.visites - a.visites);
+    return { coup: stats.length ? stats[0].coup : null, stats };
+  }
+
+  // ---------- Formations ----------
+  /* Positions (q,r) pour `n` unités autour d'un chef, de face vers `cap` (direction 0..5) : ligne, coin, cercle. */
+  function formation(q, r, n, type = 'cercle', cap = 0) {
+    const res = [[q, r]];
+    if (type === 'ligne') {
+      const g = DIRS[(cap + 2) % 6], d = DIRS[(cap + 5) % 6];
+      for (let i = 1; res.length < n; i++) { res.push([q + g[0] * i, r + g[1] * i]); if (res.length < n) res.push([q + d[0] * i, r + d[1] * i]); }
+    } else if (type === 'coin') {
+      const g = DIRS[(cap + 2) % 6], d = DIRS[(cap + 4) % 6]; // pointe vers l'avant, ailes en arrière
+      for (let i = 1; res.length < n; i++) { res.push([q + g[0] * i, r + g[1] * i]); if (res.length < n) res.push([q + d[0] * i, r + d[1] * i]); }
+    } else {
+      for (let k = 1; res.length < n; k++) for (const p of hex.anneau(q, r, k)) { if (res.length >= n) break; res.push(p); }
+    }
+    return res.slice(0, n);
+  }
+
+  // ---------- Prévision économique (éviter de se mettre en difficulté) ----------
+  /* stocks {res:val}, revenus {res:net/tour}, changement {cout:{}, revenus:{}, delai}, tours, reserve {res:min}.
+   * Projection linéaire tour par tour. Renvoie {ok, pire:{res, tour, valeur}}. */
+  function projeterEconomie(stocks, revenus, changement = {}, tours = 10, reserve = {}) {
+    const s = { ...stocks }; const cout = changement.cout || {}, plus = changement.revenus || {}, delai = changement.delai || 0;
+    for (const k in cout) s[k] = (s[k] || 0) - cout[k];
+    let pire = null;
+    const verif = (t) => { for (const k in s) { const marge = s[k] - (reserve[k] || 0); if (marge < 0 && (!pire || marge < pire.marge)) pire = { res: k, tour: t, valeur: Math.round(s[k]), marge }; } };
+    verif(0);
+    for (let t = 1; t <= tours; t++) {
+      const cles = new Set([...Object.keys(revenus), ...Object.keys(plus)]);
+      for (const k of cles) s[k] = (s[k] || 0) + (revenus[k] || 0) + (t > delai ? (plus[k] || 0) : 0);
+      verif(t);
+    }
+    return { ok: !pire, pire, final: s };
+  }
+
+  // ---------- Conditions de victoire ----------
+  /* progres : {domination:0..1, economique:0..1, science:0..1, score:0..1}, actives : [noms].
+   * Renvoie la priorité de chaque voie : on mise sur la plus avancée, pondérée par la personnalité. */
+  const AFFINITE_VICTOIRE = { domination: 'agressivite', economique: 'commerce', science: 'science', score: 'economie' };
+  function prioritesVictoire(dirigeant, progres, actives) {
+    const res = {}; let somme = 0;
+    for (const v of actives) { const x = (0.3 + (progres[v] || 0)) * (0.3 + dirigeant.genes[AFFINITE_VICTOIRE[v]]); res[v] = x; somme += x; }
+    for (const v in res) res[v] /= somme || 1;
+    return res;
+  }
+
+  // ---------- Algorithme génétique ----------
+  /* Évolue des génomes {gene:0..1}. fitness(genes, alea) -> nombre (peut être lourde : jouer une partie).
+   * Version pas-à-pas : creerEvolution(...).etape() une génération à la fois (pour ne pas figer l'interface). */
+  function creerEvolution({ taille = 10, mutation = 0.15, elite = 2, graine = 1, fitness, initiaux = [] }) {
+    const alea = rng(graine);
+    const aleaGenes = () => { const g = {}; for (const k of GENES) g[k] = alea(); return g; };
+    let pop = initiaux.map((g) => ({ ...g })); while (pop.length < taille) pop.push(aleaGenes());
+    let generation = 0; const historique = [];
+    const tournoi = (notes) => { const a = alea.choix(notes), b = alea.choix(notes); return a.f > b.f ? a : b; };
+    return {
+      etape() {
+        const notes = pop.map((g) => ({ g, f: fitness(g, rng(alea.entier(1e9))) })).sort((a, b) => b.f - a.f);
+        historique.push({ generation, meilleur: notes[0].f, moyenne: notes.reduce((s, x) => s + x.f, 0) / notes.length, genes: notes[0].g });
+        const suivants = notes.slice(0, elite).map((x) => x.g);
+        while (suivants.length < taille) {
+          const p1 = tournoi(notes).g, p2 = tournoi(notes).g, e = {};
+          for (const k of GENES) {
+            e[k] = alea() < 0.5 ? p1[k] : p2[k];                             // croisement uniforme
+            if (alea() < mutation) e[k] = borne(e[k] + (alea() * 2 - 1) * 0.3); // mutation
+          }
+          suivants.push(e);
+        }
+        pop = suivants; generation++;
+        return historique[historique.length - 1];
+      },
+      get historique() { return historique; },
+      get meilleur() { return historique.length ? historique.reduce((a, b) => (b.meilleur > a.meilleur ? b : a)).genes : pop[0]; },
+    };
+  }
+
+  const WebAI = {
+    rng, Tas, hex, CarteInfluence, courbes, borne, evaluerUtilite,
+    GENES, DIRIGEANTS, creerDirigeant, adapterAuxVoisins, scoreEmplacement,
+    planifierGOAP, bt, mcts, formation, projeterEconomie, prioritesVictoire, creerEvolution,
+  };
+  if (typeof module !== 'undefined' && module.exports) module.exports = WebAI; else racine.WebAI = WebAI;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
+</script>
+<script>
+/* sim.js — mini city-builder / stratégie sur hexagones, banc de démonstration de web_ai.
+ * Plusieurs dirigeants (personnalités façon Civ 6) construisent, colonisent, commercent et se battent.
+ * Toute la logique est ici (aucun affichage) : la page demo/index.html la dessine, sim_cli.js la joue sans affichage. */
+(function (racine) {
+  'use strict';
+  const A = (typeof require !== 'undefined') ? require('../js/web_ai.js') : racine.WebAI;
+  const { hex } = A;
+
+  const TERRAINS = { plaine: { cout: 1 }, foret: { cout: 2 }, colline: { cout: 2 }, montagne: { cout: 3 }, eau: { cout: Infinity } };
+  const RES = ['nourriture', 'bois', 'pierre', 'or', 'science'];
+  // bâtiments posés sur une case du territoire
+  const BAT_CASE = {
+    ferme: { terrain: ['plaine'], cout: { bois: 10 }, prod: { nourriture: 3 }, tag: 'economie', icone: '🌾' },
+    scierie: { terrain: ['foret'], cout: { or: 6 }, prod: { bois: 3 }, tag: 'economie', icone: '🪵' },
+    carriere: { terrain: ['colline', 'montagne'], cout: { bois: 12 }, prod: { pierre: 2 }, tag: 'economie', icone: '🪨' },
+    mine: { terrain: ['montagne'], cout: { bois: 10, pierre: 6 }, prod: { or: 3 }, tag: 'economie', icone: '⛏️' },
+    observatoire: { terrain: ['colline', 'montagne'], cout: { pierre: 15, or: 10 }, prod: { science: 2 }, tag: 'science', icone: '🔭' },
+  };
+  // bâtiments de ville (un de chaque par ville)
+  const BAT_VILLE = {
+    maison: { cout: { bois: 15 }, prod: {}, tag: 'economie', popMax: 3 },
+    marche: { cout: { bois: 20, pierre: 10 }, prod: { or: 3 }, tag: 'commerce' },
+    banque: { cout: { pierre: 25, or: 30 }, prod: { or: 5 }, tag: 'commerce', requiert: 'marche' },
+    bibliotheque: { cout: { pierre: 20, or: 20 }, prod: { science: 3 }, tag: 'science' },
+    universite: { cout: { pierre: 30, or: 40 }, prod: { science: 5 }, tag: 'science', requiert: 'bibliotheque' },
+    caserne: { cout: { bois: 20, pierre: 20 }, prod: { or: -1 }, tag: 'militaire' },
+    muraille: { cout: { pierre: 35 }, prod: {}, tag: 'defense', defense: 25 },
+  };
+  const ARMEE = { cout: { or: 15, nourriture: 10 }, entretien: { or: -1, nourriture: -1 }, force: 10 };
+  const COLON = { cout: { nourriture: 25 } };
+  const OBJ = { or: 4000, science: 5500 };
+  const COULEURS = ['#d9534f', '#3b7dd8', '#e0a526', '#8e44ad', '#16a085', '#e67e22'];
+  const NOMS_VILLES = ['Aurel', 'Bérac', 'Cassan', 'Doré', 'Estuaire', 'Faloise', 'Garonde', 'Hautval', 'Isle', 'Jarnac', 'Lirac', 'Marmande', 'Nérac', 'Ornon', 'Pessac', 'Quinsac', 'Rions', 'Sauve', 'Talence', 'Uzeste', 'Vayres', 'Yvrac'];
+
+  const ajouter = (a, b, k = 1) => { for (const r in b) a[r] = (a[r] || 0) + b[r] * k; return a; };
+  const abordable = (stocks, cout) => Object.keys(cout).every((r) => (stocks[r] || 0) >= cout[r]);
+
+  // ---------------------------------------------------------------- création
+  function creerPartie(opts = {}) {
+    const graine = opts.graine ?? 1, alea = A.rng(graine);
+    const nb = Math.max(2, Math.min(6, (opts.camps || []).length || opts.nbCamps || 4));
+    const R = 8 + nb;
+    const cases = new Map();
+    // relief : quelques bosses + bruit ; humidité pareil
+    const bosses = (n) => Array.from({ length: n }, () => [alea.entier(2 * R) - R, alea.entier(2 * R) - R, 2 + alea() * 4, alea() * 2 - 0.6]);
+    const B1 = bosses(10), B2 = bosses(8);
+    const champ = (B, q, r) => B.reduce((s, [bq, br, ray, h]) => s + h * Math.max(0, 1 - hex.distance(q, r, bq, br) / ray), 0);
+    for (const [q, r] of hex.zone(0, 0, R)) {
+      const bord = hex.distance(0, 0, q, r) / R;
+      const el = 0.45 + champ(B1, q, r) * 0.35 + (alea() - 0.5) * 0.2 - Math.max(0, bord - 0.85) * 2;
+      const hu = 0.5 + champ(B2, q, r) * 0.3 + (alea() - 0.5) * 0.25;
+      const t = el < 0.25 ? 'eau' : el > 0.88 ? 'montagne' : el > 0.68 ? 'colline' : hu > 0.62 ? 'foret' : 'plaine';
+      cases.set(hex.cle(q, r), { q, r, t, prop: -1, bat: null, ville: null });
+    }
+    const s = { graine, alea, R, cases, tour: 0, villes: [], unites: [], camps: [], journal: [], fini: null, idSuivant: 1,
+      toursMax: opts.toursMax || 200, victoires: opts.victoires || ['domination', 'economique', 'science', 'score'], mctsIter: opts.mctsIter ?? 120 };
+    // dirigeants : imposés (camps[i].personnalite/genes) ou tirés au hasard, tous différents si possible
+    const cles = Object.keys(A.DIRIGEANTS);
+    const melange = cles.slice().sort(() => alea() - 0.5);
+    for (let i = 0; i < nb; i++) {
+      const c = (opts.camps || [])[i] || {};
+      const base = c.personnalite || melange[i % melange.length];
+      const d = A.creerDirigeant(base, c.genes ? 0 : 0.1, alea);
+      if (c.genes) Object.assign(d.genes, c.genes);
+      s.camps.push({ id: i, couleur: COULEURS[i], cle: base, dirigeant: d, nom: d.nom, vivant: true,
+        stocks: { nourriture: 30, bois: 30, pierre: 10, or: 20, science: 0 }, agresseurs: {}, famines: 0, faillites: 0,
+        objectifs: {}, manque: {}, decisions: [], plan: null, cible: null, mctsDernier: null, traceBT: [], attitudes: {}, capitale: null });
+    }
+    // capitales éloignées, sur une plaine entourée de terre
+    const terre = [...cases.values()].filter((c) => c.t === 'plaine' && hex.voisins(c.q, c.r).every(([a, b]) => { const v = cases.get(hex.cle(a, b)); return v && v.t !== 'eau'; }));
+    const choisis = [];
+    for (let i = 0; i < nb; i++) {
+      let best = null, bv = -1;
+      for (const c of terre) {
+        const d = choisis.length ? Math.min(...choisis.map((x) => hex.distance(c.q, c.r, x.q, x.r))) : R - hex.distance(0, 0, c.q, c.r) + alea();
+        const v = d + alea() * 0.5; if (v > bv) { bv = v; best = c; }
+      }
+      choisis.push(best); fonderVille(s, s.camps[i], best.q, best.r, true);
+    }
+    return s;
+  }
+
+  function fonderVille(s, camp, q, r, capitale = false) {
+    const nom = NOMS_VILLES[(s.villes.length + s.graine) % NOMS_VILLES.length];
+    const v = { id: s.idSuivant++, q, r, prop: camp.id, pop: capitale ? 3 : 2, croissance: 0, bats: {}, capitale, fondateur: camp.id, nom, pv: 0 };
+    v.pv = pvMax(v); s.villes.push(v);
+    const c = s.cases.get(hex.cle(q, r)); c.ville = v.id; c.prop = camp.id;
+    for (const [a, b] of hex.zone(q, r, 2)) { const x = s.cases.get(hex.cle(a, b)); if (x && x.prop === -1) x.prop = camp.id; }
+    if (capitale) camp.capitale = v.id;
+    s.journal.push(`T${s.tour} · ${camp.nom} fonde ${nom}`);
+    return v;
+  }
+  const pvMax = (v) => 10 + v.pop * 3 + (v.bats.muraille ? BAT_VILLE.muraille.defense : 0);
+  const caseDe = (s, q, r) => s.cases.get(hex.cle(q, r));
+  const villesDe = (s, id) => s.villes.filter((v) => v.prop === id);
+  const armeesDe = (s, id) => s.unites.filter((u) => u.prop === id && u.type === 'armee');
+  const forceDe = (s, id) => armeesDe(s, id).reduce((x, u) => x + u.force, 0);
+
+  // ---------------------------------------------------------------- économie
+  function revenus(s, camp) {
+    const r = { nourriture: 0, bois: 0, pierre: 0, or: 0, science: 0 };
+    for (const v of villesDe(s, camp.id)) {
+      ajouter(r, { nourriture: 2 - v.pop, bois: 1, pierre: 1, or: 1 + Math.floor(v.pop / 2), science: 1 + Math.floor(v.pop / 3) });
+      for (const b in v.bats) ajouter(r, BAT_VILLE[b].prod);
+    }
+    for (const c of s.cases.values()) if (c.prop === camp.id && c.bat) ajouter(r, BAT_CASE[c.bat].prod);
+    for (const u of s.unites) if (u.prop === camp.id && u.type === 'armee') ajouter(r, ARMEE.entretien);
+    r.or += Math.round(camp.dirigeant.genes.commerce * villesDe(s, camp.id).length); // le goût du commerce rapporte un peu
+    return r;
+  }
+
+  function score(s, camp) {
+    const vs = villesDe(s, camp.id); let bats = 0;
+    for (const v of vs) bats += Object.keys(v.bats).length;
+    for (const c of s.cases.values()) if (c.prop === camp.id && c.bat) bats++;
+    return Math.round(vs.reduce((x, v) => x + v.pop * 5, 0) + vs.length * 25 + camp.stocks.science * 0.3 + camp.stocks.or * 0.1 + bats * 3 + forceDe(s, camp.id) * 0.5);
+  }
+
+  // ---------------------------------------------------------------- perception / dirigeant
+  function observerVoisins(s, camp) {
+    const moi = { armee: forceDe(s, camp.id), or: camp.stocks.or, sci: camp.stocks.science, terr: 0 };
+    const terr = {}; for (const c of s.cases.values()) if (c.prop >= 0) terr[c.prop] = (terr[c.prop] || 0) + 1;
+    moi.terr = terr[camp.id] || 1;
+    const mesVilles = villesDe(s, camp.id);
+    return s.camps.filter((c) => c.vivant && c.id !== camp.id).map((c) => {
+      const vs = villesDe(s, c.id);
+      let dist = 99; for (const a of mesVilles) for (const b of vs) dist = Math.min(dist, hex.distance(a.q, a.r, b.q, b.r));
+      return { id: c.id, armee: (forceDe(s, c.id) + 10) / (moi.armee + 10), richesse: (c.stocks.or + 20) / (moi.or + 20),
+        science: (c.stocks.science + 20) / (moi.sci + 20), territoire: (terr[c.id] || 1) / moi.terr, distance: dist,
+        attaqueMoi: camp.agresseurs[c.id] != null && s.tour - camp.agresseurs[c.id] < 12, estConquerant: c.cle === 'conquerant' };
+    });
+  }
+
+  function cartesDanger(s) { // une carte de danger par camp : armées ennemies + un peu les villes
+    const cartes = s.camps.map(() => new A.CarteInfluence());
+    for (const u of s.unites) if (u.type === 'armee') for (const c of s.camps) if (c.id !== u.prop) cartes[c.id].ajouter(u.q, u.r, u.force, 4);
+    return cartes;
+  }
+
+  function progresVictoire(s, camp) {
+    const capitales = s.villes.filter((v) => v.capitale);
+    const scores = s.camps.filter((c) => c.vivant).map((c) => score(s, c));
+    return {
+      domination: capitales.filter((v) => v.prop === camp.id).length / capitales.length,
+      economique: camp.stocks.or / OBJ.or, science: camp.stocks.science / OBJ.science,
+      score: (score(s, camp) / Math.max(1, ...scores)) * (s.tour / s.toursMax),
+    };
+  }
+
+  // ---------------------------------------------------------------- IA d'un camp
+  function jouerIA(s, camp, danger) {
+    const d = camp.dirigeant, g = d.genes, alea = s.alea;
+    const voisins = observerVoisins(s, camp);
+    const { ajust, attitudes } = A.adapterAuxVoisins(d, voisins);
+    camp.attitudes = attitudes;
+    const vp = A.prioritesVictoire(d, progresVictoire(s, camp), s.victoires);
+    const mesVilles = villesDe(s, camp.id), mesArmees = armeesDe(s, camp.id), maForce = forceDe(s, camp.id);
+    const menace = mesVilles.reduce((m, v) => Math.max(m, danger.lire(v.q, v.r)), 0) / (maForce + 15);
+    const libres = sitesColonie(s, camp, danger).length;
+    // objectifs stratégiques (utility de haut niveau)
+    const o = {
+      expansion: g.expansion * Math.min(1, libres / 6) * (mesVilles.length < 6 ? 1 : 0.3) + ajust.expansion,
+      economie: 0.4 + g.economie + ajust.economie + (vp.economique || 0) + 0.5 * (vp.score || 0),
+      science: 0.2 + g.science + ajust.science + 1.5 * (vp.science || 0),
+      militaire: 0.1 + g.agressivite + ajust.militaire + 1.5 * (vp.domination || 0),
+      defense: g.prudence * Math.min(2, menace) + ajust.defense,
+      commerce: 0.2 + g.commerce + (vp.economique || 0),
+    };
+    camp.objectifs = o;
+
+    // ---- GOAP : campagne militaire si la guerre est une priorité
+    camp.plan = null; camp.cible = null;
+    const tri = Object.entries(o).sort((a, b) => b[1] - a[1]).map((x) => x[0]);
+    // garder la même cible tant qu'elle reste ennemie (sinon l'IA change d'avis chaque tour)
+    let cible = s.villes.find((v) => v.id === camp.cibleFixe && v.prop !== camp.id);
+    if (!cible || s.alea() < 0.03) { cible = choisirCible(s, camp, attitudes); camp.cibleFixe = cible ? cible.id : null; camp.enMarche = null; }
+    const casernes = mesVilles.some((v) => v.bats.caserne);
+    let boost = {};
+    if (cible && (tri.indexOf('militaire') <= 1) && o.militaire > 0.7) {
+      const besoin = Math.min(5, Math.ceil((cible.pv + forceEn(s, cible.q, cible.r, cible.prop)) / 10) + 1);
+      const rally = mesVilles.reduce((b, v) => (!b || hex.distance(v.q, v.r, cible.q, cible.r) < hex.distance(b.q, b.r, cible.q, cible.r) ? v : b), null);
+      const pres = (p) => mesArmees.filter((u) => hex.distance(u.q, u.r, p.q, p.r) <= 2).length;
+      const proche = pres(cible) >= Math.min(besoin, mesArmees.length) && mesArmees.length > 0;
+      const etat = { caserne: casernes, armees: mesArmees.length, groupe: proche || camp.enMarche === cible.id || pres(rally) >= besoin, proche, prise: false };
+      const plan = A.planifierGOAP(etat, (e) => e.prise, [
+        { nom: 'construire une caserne', cout: 2, pre: (e) => !e.caserne, eff: (e) => (e.caserne = true, e) },
+        { nom: 'recruter', cout: 1, pre: (e) => e.caserne && e.armees < besoin, eff: (e) => (e.armees++, e) },
+        { nom: 'rassembler l\'armée', cout: 1, pre: (e) => e.armees >= besoin && !e.groupe, eff: (e) => (e.groupe = true, e) },
+        { nom: 'marcher sur ' + cible.nom, cout: 2, pre: (e) => e.groupe && !e.proche, eff: (e) => (e.proche = true, e) },
+        { nom: 'assiéger ' + cible.nom, cout: 1, pre: (e) => e.proche, eff: (e) => (e.prise = true, e) },
+      ]);
+      if (plan && plan.length) {
+        camp.plan = plan; camp.cible = cible.id;
+        const p = plan[0];
+        if (p.startsWith('construire')) boost.caserne = 3;
+        else if (p === 'recruter') boost.armee = 3;
+        camp.enMarche = p.startsWith('marcher') || p.startsWith('assiéger') ? cible.id : null; // une fois partie, l'armée ne revient pas se rassembler
+        const dest = p.startsWith('rassembler') ? rally : (p.startsWith('marcher') || p.startsWith('assiéger')) ? cible : null;
+        if (dest) for (const u of mesArmees) u.cible = { q: dest.q, r: dest.r, ville: dest === cible ? cible.id : null };
+      }
+    }
+    if (!camp.plan) { // pas de campagne : garnison dans la ville la plus menacée
+      const v = mesVilles.reduce((b, v) => (!b || danger.lire(v.q, v.r) > danger.lire(b.q, b.r) ? v : b), null);
+      for (const u of mesArmees) u.cible = v && danger.lire(v.q, v.r) > 5 ? { q: v.q, r: v.r, ville: null } : null;
+    }
+
+    // ---- constructions : Utility AI + vérification de l'économie sur 10 tours
+    const decisions = []; let nbActions = 0;
+    for (let passe = 0; passe < 2; passe++) {
+      const rev = revenus(s, camp);
+      const cands = candidats(s, camp, o, rev, danger, boost);
+      const tries = A.evaluerUtilite(cands, { s, camp });
+      const reserve = { nourriture: 4 + 16 * g.prudence, or: 3 + 12 * g.prudence };
+      let fait = false;
+      for (const t of tries) {
+        const a = t.action;
+        if (decisions.some((x) => x.nom === a.nom)) continue;
+        const ligne = { nom: a.nom, score: t.score, statut: '' };
+        if (a.attendre) { ligne.statut = 'épargne'; decisions.push(ligne); break; }
+        if (!abordable(camp.stocks, a.cout)) {
+          const manque = Object.keys(a.cout).filter((r) => (camp.stocks[r] || 0) < a.cout[r]);
+          for (const r of manque) camp.manque[r] = Math.max(camp.manque[r] || 0, t.score); // le tour suivant : produire ce qui manque
+          ligne.statut = 'trop cher (' + manque.join(', ') + ')'; if (decisions.length < 12) decisions.push(ligne); continue;
+        }
+        const p = A.projeterEconomie(camp.stocks, rev, { cout: a.cout, revenus: a.delta }, 10, reserve);
+        if (!p.ok) { ligne.statut = `refusé : ${p.pire.res} à ${p.pire.valeur} au tour +${p.pire.tour}`; decisions.push(ligne); continue; }
+        a.appliquer(); ajouter(camp.stocks, a.cout, -1);
+        ligne.statut = 'choisi'; decisions.push(ligne); fait = true; nbActions++; break;
+      }
+      if (!fait) break;
+    }
+    camp.decisions = decisions;
+    for (const r in camp.manque) camp.manque[r] *= 0.7; // le besoin s'efface s'il n'est plus ressenti
+
+    // ---- unités : Behavior Tree (+ MCTS pour décider d'attaquer, + formations)
+    camp.traceBT = [];
+    const groupes = {};
+    for (const u of s.unites.filter((u) => u.prop === camp.id)) if (u.cible) { const k = u.cible.q + ',' + u.cible.r; (groupes[k] = groupes[k] || []).push(u); }
+    for (const k in groupes) {
+      const gr = groupes[k], c = gr[0].cible;
+      const cap = Math.floor(alea() * 6);
+      const pos = A.formation(c.q, c.r, gr.length, gr.length > 2 ? 'coin' : 'cercle', cap);
+      gr.forEach((u, i) => { u.slot = pos[i]; });
+    }
+    for (const u of s.unites.filter((u) => u.prop === camp.id)) {
+      const ctx = { s, camp, u, danger, trace: u === s.unites.find((x) => x.prop === camp.id && x.type === 'armee') ? camp.traceBT : null };
+      ARBRE_UNITE(ctx);
+    }
+  }
+
+  function forceEn(s, q, r, prop) { return s.unites.filter((u) => u.type === 'armee' && u.prop === prop && hex.distance(u.q, u.r, q, r) <= 1).reduce((x, u) => x + u.force, 0); }
+
+  function choisirCible(s, camp, attitudes) {
+    const mesVilles = villesDe(s, camp.id); let best = null, bv = -Infinity;
+    for (const v of s.villes) if (v.prop !== camp.id) {
+      const dist = Math.min(...mesVilles.map((m) => hex.distance(m.q, m.r, v.q, v.r)));
+      const val = (v.pop * 2 + (v.capitale ? 10 : 0)) / (v.pv + forceEn(s, v.q, v.r, v.prop) + 5) - dist * 0.08 - (attitudes[v.prop] || 0) * 0.8;
+      if (val > bv) { bv = val; best = v; }
+    }
+    return best;
+  }
+
+  function sitesColonie(s, camp, danger) {
+    const mes = villesDe(s, camp.id), res = [];
+    for (const c of s.cases.values()) {
+      if (c.t === 'eau' || c.t === 'montagne' || c.prop !== -1 && c.prop !== camp.id || c.ville || c.bat) continue;
+      if (s.villes.some((v) => hex.distance(v.q, v.r, c.q, c.r) < 4)) continue;
+      const dMoi = Math.min(...mes.map((v) => hex.distance(v.q, v.r, c.q, c.r)));
+      if (dMoi > 7) continue;
+      res.push(c);
+    }
+    return res;
+  }
+
+  /* Score d'un emplacement pour la personnalité du camp (terrains aimés, compacité, frontière, sûreté). */
+  function noteEmplacement(s, camp, c, danger) {
+    const mes = villesDe(s, camp.id), cap = s.villes.find((v) => v.id === camp.capitale) || mes[0];
+    const autres = s.villes.filter((v) => v.prop !== camp.id);
+    return A.scoreEmplacement(camp.dirigeant, {
+      terrain: c.t,
+      voisinage: hex.voisins(c.q, c.r).map(([a, b]) => (caseDe(s, a, b) || { t: 'eau' }).t),
+      distCoeur: cap ? hex.distance(cap.q, cap.r, c.q, c.r) : 0,
+      distFrontiere: autres.length ? Math.min(...autres.map((v) => hex.distance(v.q, v.r, c.q, c.r))) : 10,
+      danger: danger.lire(c.q, c.r),
+    });
+  }
+
+  function candidats(s, camp, o, rev, danger, boost) {
+    const g = camp.dirigeant.genes, st = camp.stocks, res = [];
+    const besoin = (r) => { const net = rev[r] || 0; return A.borne(net < 0 ? 1 : 1 - (st[r] + net * 8) / (st[r] + net * 8 + 60)); };
+    const mesCases = [...s.cases.values()].filter((c) => c.prop === camp.id && !c.ville && !c.bat);
+    for (const [nom, b] of Object.entries(BAT_CASE)) {
+      const libres = mesCases.filter((c) => b.terrain.includes(c.t)); if (!libres.length) continue;
+      let best = null, bv = -1; for (const c of libres) { const v = noteEmplacement(s, camp, c, danger); if (v > bv) { bv = v; best = c; } }
+      const r0 = Object.keys(b.prod)[0];
+      res.push({ nom: `${nom} (${best.q},${best.r})`, poids: o[b.tag] * (boost[nom] || 1) * (1 + 2 * (camp.manque[r0] || 0)), cout: b.cout, delta: b.prod,
+        considerations: [() => besoin(r0), () => 0.4 + 0.6 * bv], appliquer: () => { best.bat = nom; } });
+    }
+    for (const v of villesDe(s, camp.id)) for (const [nom, b] of Object.entries(BAT_VILLE)) {
+      if (v.bats[nom] || (b.requiert && !v.bats[b.requiert])) continue;
+      const r0 = Object.keys(b.prod).find((k) => b.prod[k] > 0);
+      const plein = v.pop >= popMax(v) ? 1 : 0.2;
+      const cons = nom === 'maison' ? [() => plein, () => besoin('bois') < 0.9 ? 0.8 : 0.4]
+        : nom === 'caserne' ? [() => 0.5 + 0.5 * (boost.caserne ? 1 : g.agressivite), () => villesDe(s, camp.id).some((x) => x.bats.caserne) ? 0.15 : 0.8]
+        : nom === 'muraille' ? [() => A.borne(danger.lire(v.q, v.r) / 20 + g.prudence * 0.3), () => v.capitale ? 0.9 : 0.6]
+        : [() => (r0 ? besoin(r0) : 0.5) * 0.5 + 0.5, () => A.borne(v.pop / 6)];
+      res.push({ nom: `${nom} à ${v.nom}`, poids: o[b.tag] * (boost[nom] || 1), cout: b.cout, delta: b.prod, considerations: cons, appliquer: () => { v.bats[nom] = true; if (nom === 'muraille') v.pv = pvMax(v); } });
+    }
+    const caserne = villesDe(s, camp.id).find((v) => v.bats.caserne);
+    if (caserne) res.push({ nom: 'recruter une armée', poids: Math.max(o.militaire, o.defense) * (boost.armee || 1), cout: ARMEE.cout, delta: ARMEE.entretien,
+      considerations: [() => 1 - A.borne(armeesDe(s, camp.id).length / 8), () => 0.5 + 0.5 * A.borne(Math.max(o.militaire, o.defense) - 0.5)],
+      appliquer: () => s.unites.push({ id: s.idSuivant++, type: 'armee', prop: camp.id, q: caserne.q, r: caserne.r, force: ARMEE.force, cible: null }) });
+    const vc = villesDe(s, camp.id).filter((v) => v.pop >= 3).sort((a, b) => b.pop - a.pop)[0];
+    const enRoute = s.unites.some((u) => u.prop === camp.id && u.type === 'colon');
+    if (vc && !enRoute) {
+      const sites = sitesColonie(s, camp, danger);
+      if (sites.length) {
+        let best = null, bv = -1; for (const c of sites) { const v = noteEmplacement(s, camp, c, danger); if (v > bv) { bv = v; best = c; } }
+        res.push({ nom: `colon vers (${best.q},${best.r})`, poids: o.expansion, cout: COLON.cout, delta: {},
+          considerations: [() => 0.3 + 0.7 * bv, () => A.borne((vc.pop - 2) / 4)],
+          appliquer: () => { vc.pop--; s.unites.push({ id: s.idSuivant++, type: 'colon', prop: camp.id, q: vc.q, r: vc.r, cible: { q: best.q, r: best.r } }); } });
+      }
+    }
+    if (villesDe(s, camp.id).some((v) => v.bats.marche)) for (const r of ['bois', 'pierre', 'nourriture']) {
+      res.push({ nom: `acheter du ${r}`, poids: o.commerce * (0.3 + 2 * (camp.manque[r] || 0)), cout: { or: 12, [r]: -6 }, delta: {},
+        considerations: [() => besoin(r), () => A.borne(st.or / 200)], appliquer: () => {} });
+    }
+    res.push({ nom: 'épargner', poids: 0.12 + 0.2 * g.prudence, attendre: true, considerations: [() => 1] });
+    return res;
+  }
+  const popMax = (v) => 4 + (v.bats.maison ? BAT_VILLE.maison.popMax : 0) + (v.capitale ? 2 : 0);
+
+  // ---------------------------------------------------------------- unités : arbre de comportement
+  const { bt } = A;
+  const ennemiAdjacent = (ctx) => {
+    const { s, u } = ctx;
+    for (const [a, b] of hex.voisins(u.q, u.r)) {
+      const e = s.unites.find((x) => x.q === a && x.r === b && x.prop !== u.prop && x.type === 'armee');
+      if (e) return (ctx.cibleCombat = { armee: e, q: a, r: b, d: e.force });
+      const v = s.villes.find((x) => x.q === a && x.r === b && x.prop !== u.prop);
+      if (v && (u.cible && u.cible.ville === v.id || ctx.camp.attitudes[v.prop] < -0.3 || (ctx.camp.agresseurs[v.prop] != null))) return (ctx.cibleCombat = { ville: v, q: a, r: b, d: v.pv });
+    }
+    return null;
+  };
+  const JEU_COMBAT = { // MCTS : attaquer encore ou se replier ?
+    coups: () => ['attaquer', 'repli'], joueur: () => 0, fini: (e) => e.a <= 0 || e.d <= 0 || e.fuite || e.t >= 5,
+    jouer: (e, c, alea) => c === 'repli' ? { ...e, fuite: true } : { ...e, t: e.t + 1, a: e.a - e.d * 0.25 * (0.6 + 0.8 * alea()), d: e.d - e.a * 0.35 * (0.6 + 0.8 * alea()) },
+    recompense: (e) => e.d <= 0 ? 1 : e.a <= 0 ? 0 : e.fuite ? 0.4 : e.a / (e.a + e.d),
+  };
+  const ARBRE_UNITE = bt.selecteur(
+    bt.sequence(bt.condition((c) => c.u.type === 'colon', 'colon'), bt.action(actionColon, 'avancer / fonder')),
+    bt.sequence(bt.condition((c) => c.u.force < 6 && c.danger.lire(c.u.q, c.u.r) > c.u.force * 2, 'en danger'), bt.action(actionRepli, 'repli vers une ville')),
+    bt.sequence(bt.condition(ennemiAdjacent, 'ennemi au contact'), bt.condition(mctsAttaquer, 'MCTS : attaquer ?'), bt.action(actionAttaque, 'attaquer')),
+    bt.sequence(bt.condition((c) => !!c.u.cible, 'a une cible'), bt.action((c) => avancer(c.s, c.u, c.u.slot || [c.u.cible.q, c.u.cible.r]), 'avancer en formation')),
+    bt.action(() => {}, 'garnison / repos'),
+  );
+  function mctsAttaquer(ctx) {
+    const { s, u, camp, cibleCombat: cc } = ctx;
+    // force du groupe : toutes nos armées au contact de la même cible attaquent ensemble
+    const a = s.unites.filter((x) => x.type === 'armee' && x.prop === u.prop && hex.distance(x.q, x.r, cc.q, cc.r) <= 1).reduce((t, x) => t + x.force, 0);
+    const r = A.mcts(JEU_COMBAT, { a, d: cc.d + (cc.ville ? forceEn(s, cc.q, cc.r, cc.ville.prop) : 0), t: 0 }, s.mctsIter, s.alea);
+    camp.mctsDernier = { contre: cc.ville ? cc.ville.nom : 'armée ' + cc.armee.id, stats: r.stats.map((x) => ({ coup: x.coup, valeur: +x.valeur.toFixed(2), visites: x.visites })) };
+    return r.coup === 'attaquer';
+  }
+  function actionAttaque(ctx) {
+    const { s, u, cibleCombat: cc } = ctx, alea = s.alea;
+    const victime = s.camps[cc.ville ? cc.ville.prop : cc.armee.prop];
+    victime.agresseurs[u.prop] = s.tour;
+    if (cc.armee) {
+      const e = cc.armee; const da = e.force * 0.3 * (0.6 + 0.8 * alea()), de = u.force * 0.35 * (0.6 + 0.8 * alea());
+      u.force -= da; e.force -= de;
+    } else {
+      const v = cc.ville; const da = v.pv * 0.2 * (0.6 + 0.8 * alea()), dv = u.force * 0.45 * (0.6 + 0.8 * alea());
+      u.force -= da; v.pv -= dv;
+      if (v.pv <= 0 && u.force > 0) capturer(s, v, s.camps[u.prop]);
+    }
+    s.unites = s.unites.filter((x) => x.type !== 'armee' || x.force > 0.5);
+  }
+  function capturer(s, v, camp) {
+    const ancien = s.camps[v.prop];
+    s.journal.push(`T${s.tour} · ${camp.nom} prend ${v.nom} à ${ancien.nom}`);
+    for (const [a, b] of hex.zone(v.q, v.r, 2)) { const c = caseDe(s, a, b); if (c && c.prop === ancien.id) c.prop = camp.id; }
+    v.prop = camp.id; v.pop = Math.max(1, v.pop - 1); v.pv = pvMax(v) / 2;
+    if (!villesDe(s, ancien.id).length) { ancien.vivant = false; s.unites = s.unites.filter((u) => u.prop !== ancien.id); s.journal.push(`T${s.tour} · ${ancien.nom} est éliminé`); }
+  }
+  function actionRepli(ctx) {
+    const { s, u } = ctx; const vs = villesDe(s, u.prop); if (!vs.length) return;
+    const v = vs.reduce((b, v) => hex.distance(u.q, u.r, v.q, v.r) < hex.distance(u.q, u.r, b.q, b.r) ? v : b);
+    avancer(s, u, [v.q, v.r]);
+  }
+  function actionColon(ctx) {
+    const { s, u, camp } = ctx; const c = caseDe(s, u.cible.q, u.cible.r);
+    const valide = c && !c.ville && (c.prop === -1 || c.prop === camp.id) && !s.villes.some((v) => hex.distance(v.q, v.r, c.q, c.r) < 4);
+    if (!valide) { const sites = sitesColonie(s, camp, ctx.danger); if (!sites.length) { s.unites = s.unites.filter((x) => x !== u); return; } const n = sites[0]; u.cible = { q: n.q, r: n.r }; }
+    if (u.q === u.cible.q && u.r === u.cible.r) { fonderVille(s, camp, u.q, u.r); s.unites = s.unites.filter((x) => x !== u); return; }
+    avancer(s, u, [u.cible.q, u.cible.r]);
+  }
+  function avancer(s, u, but) {
+    if (u.q === but[0] && u.r === but[1]) return;
+    const bloque = (q, r) => s.unites.some((x) => x !== u && x.q === q && x.r === r && x.prop !== u.prop) || s.villes.some((v) => v.q === q && v.r === r && v.prop !== u.prop);
+    const ch = hex.aEtoile([u.q, u.r], but, (a, b) => { const c = caseDe(s, b[0], b[1]); if (!c) return Infinity; if (bloque(b[0], b[1]) && !(b[0] === but[0] && b[1] === but[1])) return Infinity; return TERRAINS[c.t].cout; }, 1500);
+    if (!ch) return;
+    let pts = 2;
+    for (let i = 1; i < ch.length; i++) {
+      const [q, r] = ch[i]; if (bloque(q, r)) break;
+      const k = TERRAINS[caseDe(s, q, r).t].cout; if (k > pts && i > 1) break; pts -= k; u.q = q; u.r = r; if (pts <= 0) break;
+    }
+  }
+
+  // ---------------------------------------------------------------- tour
+  function jouerTour(s) {
+    if (s.fini) return s;
+    s.tour++;
+    const danger = cartesDanger(s);
+    const ordre = s.camps.filter((c) => c.vivant).sort(() => s.alea() - 0.5);
+    for (const c of ordre) if (c.vivant) jouerIA(s, c, danger[c.id]);
+    for (const c of s.camps) if (c.vivant) {
+      const rev = revenus(s, c); ajouter(c.stocks, rev);
+      if (c.stocks.nourriture < 0) { c.stocks.nourriture = 0; c.famines++; const v = villesDe(s, c.id).sort((a, b) => b.pop - a.pop)[0]; if (v && v.pop > 1) v.pop--; }
+      if (c.stocks.or < 0) { c.stocks.or = 0; c.faillites++; const a = armeesDe(s, c.id)[0]; if (a) s.unites = s.unites.filter((x) => x !== a); }
+      for (const v of villesDe(s, c.id)) {
+        if (rev.nourriture > 0 && v.pop < popMax(v) && ++v.croissance >= 5) { v.croissance = 0; v.pop++; }
+        v.pv = Math.min(pvMax(v), v.pv + 3);
+      }
+      for (const u of armeesDe(s, c.id)) { const k = caseDe(s, u.q, u.r); if (k.prop === c.id) u.force = Math.min(ARMEE.force, u.force + (k.ville ? 2 : 1)); }
+    }
+    verifierVictoire(s);
+    return s;
+  }
+
+  function verifierVictoire(s) {
+    const vivants = s.camps.filter((c) => c.vivant);
+    const fin = (c, type) => { s.fini = { vainqueur: c ? c.id : -1, type, tour: s.tour }; s.journal.push(`T${s.tour} · VICTOIRE ${type} : ${c ? c.nom : 'personne'}`); };
+    const capitales = s.villes.filter((v) => v.capitale);
+    if (s.victoires.includes('domination')) for (const c of vivants) if (capitales.every((v) => v.prop === c.id)) return fin(c, 'domination');
+    if (vivants.length === 1) return fin(vivants[0], 'domination');
+    if (s.victoires.includes('economique')) for (const c of vivants) if (c.stocks.or >= OBJ.or) return fin(c, 'économique');
+    if (s.victoires.includes('science')) for (const c of vivants) if (c.stocks.science >= OBJ.science) return fin(c, 'scientifique');
+    if (s.tour >= s.toursMax) { const best = vivants.reduce((a, b) => (score(s, b) > score(s, a) ? b : a)); return fin(best, 'score'); }
+  }
+
+  /* Partie complète sans affichage — le protocole « ia-match » commun à tous les jeux (voir PROTOCOLE.md). */
+  function jouerMatch(demande) {
+    const s = creerPartie({ graine: demande.graine, camps: demande.camps, toursMax: demande.tours_max || 150, victoires: demande.victoires, mctsIter: demande.mcts ?? 40 });
+    while (!s.fini) jouerTour(s);
+    return {
+      tours: s.tour, vainqueur: s.fini.vainqueur, victoire: s.fini.type,
+      camps: s.camps.map((c) => ({ personnalite: c.cle, score: score(s, c), vivant: c.vivant, villes: villesDe(s, c.id).length, famines: c.famines, faillites: c.faillites })),
+    };
+  }
+
+  const Sim = { TERRAINS, BAT_CASE, BAT_VILLE, OBJ, creerPartie, jouerTour, jouerMatch, revenus, score, villesDe, forceDe, popMax, pvMax };
+  if (typeof module !== 'undefined' && module.exports) module.exports = Sim; else racine.Sim = Sim;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
+</script>
+
+<script>
+(function () {
+  'use strict';
+  const { hex } = WebAI;
+  const cv = document.getElementById('carte'), ctx = cv.getContext('2d');
+  const $ = (id) => document.getElementById(id);
+  let s = null, choisi = 0, lecture = false, minuterie = null, profils = {};
+  const COUL_T = { plaine: '#9cc46a', foret: '#4f8a3c', colline: '#b9a56a', montagne: '#8d8a86', eau: '#4a90c2' };
+
+  function nouvelle() {
+    const n = +$('nbCamps').value, cles = Object.keys(WebAI.DIRIGEANTS);
+    const vic = [...document.querySelectorAll('.vic:checked')].map((x) => x.value);
+    const graine = +$('graine').value || 1, alea = WebAI.rng(graine * 7);
+    const melange = cles.slice().sort(() => alea() - 0.5).slice(0, n);
+    s = Sim.creerPartie({ graine, camps: melange.map((p) => ({ personnalite: p, genes: profils[p] })), victoires: vic.length ? vic : ['score'] });
+    choisi = 0; dessiner(); fiche();
+  }
+
+  // ---------- dessin (hexagones pointus, vue de dessus) ----------
+  let taille = 20, ox = 0, oy = 0;
+  function versEcran(q, r) { return [ox + taille * Math.sqrt(3) * (q + r / 2), oy + taille * 1.5 * r]; }
+  function hexa(x, y, t) { ctx.beginPath(); for (let i = 0; i < 6; i++) { const a = Math.PI / 180 * (60 * i - 30); ctx[i ? 'lineTo' : 'moveTo'](x + t * Math.cos(a), y + t * Math.sin(a)); } ctx.closePath(); }
+  function dessiner() {
+    const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+    cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#2f6f9e'; ctx.fillRect(0, 0, W, H);
+    taille = Math.min(W / (Math.sqrt(3) * (2 * s.R + 1.5)), H / (3 * s.R + 2.5)); ox = W / 2; oy = H / 2;
+    for (const c of s.cases.values()) {
+      const [x, y] = versEcran(c.q, c.r);
+      hexa(x, y, taille * 0.98); ctx.fillStyle = COUL_T[c.t]; ctx.fill();
+      // relief façon low-poly : demi-hexagone plus sombre
+      ctx.save(); ctx.clip(); ctx.fillStyle = 'rgba(0,0,0,.10)'; ctx.fillRect(x, y - taille, taille, taille * 2); ctx.restore();
+      if (c.t === 'foret') { ctx.fillStyle = '#2f5f27'; for (const [dx, dy] of [[-.35, .1], [.2, -.2], [.3, .3]]) { ctx.beginPath(); ctx.moveTo(x + dx * taille, y + (dy - .3) * taille); ctx.lineTo(x + (dx - .18) * taille, y + (dy + .15) * taille); ctx.lineTo(x + (dx + .18) * taille, y + (dy + .15) * taille); ctx.fill(); } }
+      if (c.t === 'montagne') { ctx.fillStyle = '#e8e6e2'; ctx.beginPath(); ctx.moveTo(x, y - taille * .55); ctx.lineTo(x - taille * .45, y + taille * .35); ctx.lineTo(x + taille * .45, y + taille * .35); ctx.fill(); }
+      if (c.prop >= 0) { hexa(x, y, taille * 0.98); ctx.fillStyle = s.camps[c.prop].couleur + '33'; ctx.fill(); ctx.strokeStyle = s.camps[c.prop].couleur + 'aa'; ctx.lineWidth = 1.2; ctx.stroke(); }
+      if (c.bat) { ctx.font = `${taille * .8}px serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(Sim.BAT_CASE[c.bat].icone, x, y); }
+    }
+    for (const v of s.villes) {
+      const [x, y] = versEcran(v.q, v.r), coul = s.camps[v.prop].couleur;
+      const n = Math.min(7, 2 + v.pop);
+      for (let i = 0; i < n; i++) { const a = i * 2.4, d = taille * (0.15 + 0.12 * (i % 3)); const hx = x + Math.cos(a) * d * 2, hy = y + Math.sin(a) * d * 1.6;
+        ctx.fillStyle = '#efe6d6'; ctx.fillRect(hx - taille * .16, hy - taille * .1, taille * .32, taille * .24); ctx.fillStyle = coul; ctx.fillRect(hx - taille * .18, hy - taille * .2, taille * .36, taille * .12); }
+      if (v.bats.muraille) { hexa(x, y, taille * .9); ctx.strokeStyle = '#555'; ctx.lineWidth = 2.5; ctx.stroke(); }
+      ctx.font = `bold ${Math.max(10, taille * .55)}px system-ui`; ctx.textAlign = 'center'; ctx.lineWidth = 3; ctx.strokeStyle = '#000a';
+      const t = (v.capitale ? '★ ' : '') + v.nom + ' ' + v.pop; ctx.strokeText(t, x, y + taille * 1.15); ctx.fillStyle = '#fff'; ctx.fillText(t, x, y + taille * 1.15);
+      // barre de défense
+      ctx.fillStyle = '#000a'; ctx.fillRect(x - taille * .6, y - taille * .95, taille * 1.2, 4); ctx.fillStyle = '#6fdc8c'; ctx.fillRect(x - taille * .6, y - taille * .95, taille * 1.2 * Math.max(0, v.pv) / Sim.pvMax(v), 4);
+    }
+    for (const u of s.unites) {
+      const [x, y] = versEcran(u.q, u.r), coul = s.camps[u.prop].couleur;
+      if (u.type === 'colon') { ctx.fillStyle = '#fff'; ctx.fillRect(x - 1, y - taille * .5, 2, taille * .7); ctx.fillStyle = coul; ctx.fillRect(x + 1, y - taille * .5, taille * .4, taille * .25); continue; }
+      ctx.beginPath(); ctx.arc(x, y, taille * .42, 0, 7); ctx.fillStyle = coul; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = `bold ${taille * .45}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(Math.round(u.force), x, y + 1);
+    }
+    const f = s.fini ? ` — VICTOIRE ${s.fini.type} : ${s.fini.vainqueur >= 0 ? s.camps[s.fini.vainqueur].nom : '—'}` : '';
+    $('bandeau').textContent = `Tour ${s.tour}${f}`;
+  }
+
+  // ---------- inspecteur : ce que pense l'IA ----------
+  const pct = (x) => Math.round(100 * x);
+  const barre = (nom, v, max = 1, coul) => `<div class="barre"><span>${nom}</span><i style="width:${Math.max(2, 180 * Math.min(1, v / max))}px;${coul ? 'background:' + coul : ''}"></i><span class="gris">${v.toFixed(2)}</span></div>`;
+  function fiche() {
+    $('onglets').innerHTML = s.camps.map((c) => `<button data-i="${c.id}" class="${c.id === choisi ? 'actif' : ''}" style="border-left-color:${c.couleur}">${c.vivant ? '' : '☠ '}${c.nom} · ${Sim.score(s, c)}</button>`).join('');
+    const c = s.camps[choisi], d = c.dirigeant, rev = Sim.revenus(s, c);
+    let h = `<b style="color:${c.couleur}">${d.nom}</b> — agenda « ${d.agenda.nom} » <span class="gris">(aime : ${d.agenda.aime.replace('_', ' ')}, déteste : ${d.agenda.deteste.replace(/_/g, ' ')})</span>`;
+    h += '<h3>Ressources (revenu/tour)</h3>' + Object.keys(c.stocks).map((r) => `${r} <b>${Math.round(c.stocks[r])}</b> <span class="${rev[r] < 0 ? 'non' : 'gris'}">(${rev[r] >= 0 ? '+' : ''}${rev[r]})</span>`).join(' · ');
+    h += `<div class="gris">Difficultés subies : ${c.famines} famine(s), ${c.faillites} faillite(s)</div>`;
+    h += '<h3>Personnalité (gènes)</h3>' + WebAI.GENES.map((g) => barre(g, d.genes[g], 1, '#9b8cff')).join('');
+    h += '<h3>Priorités du tour (Utility + voisins + victoire)</h3>' + Object.entries(c.objectifs).sort((a, b) => b[1] - a[1]).map(([k, v]) => barre(k, v, 2.5)).join('');
+    h += '<h3>Attitude envers les voisins (agenda)</h3>' + Object.entries(c.attitudes).map(([id, v]) => `<span style="color:${s.camps[id].couleur}">${s.camps[id].nom}</span> <span class="${v < -0.2 ? 'non' : v > 0.2 ? 'ok' : 'gris'}">${v > 0.2 ? 'amical' : v < -0.2 ? 'hostile' : 'neutre'} (${v.toFixed(1)})</span>`).join('<br>');
+    h += '<h3>Décisions de construction</h3>' + (c.decisions || []).map((x) => `<div class="dec"><span>${x.nom}</span><span class="${x.statut === 'choisi' ? 'ok' : x.statut.startsWith('refusé') ? 'non' : 'gris'}">${x.statut} · ${x.score.toFixed(2)}</span></div>`).join('');
+    h += '<h3>Plan militaire (GOAP)</h3>' + (c.plan ? `<ol>${c.plan.map((p) => `<li>${p}</li>`).join('')}</ol>` : '<span class="gris">aucune campagne</span>');
+    h += '<h3>Dernier combat (MCTS)</h3>' + (c.mctsDernier ? `contre ${c.mctsDernier.contre} : ` + c.mctsDernier.stats.map((x) => `${x.coup} ${pct(x.valeur)} % (${x.visites} essais)`).join(' · ') : '<span class="gris">—</span>');
+    h += '<h3>Arbre de comportement (1re armée)</h3>' + (c.traceBT.length ? c.traceBT.join('<br>') : '<span class="gris">pas d\'armée</span>');
+    $('fiche').innerHTML = h;
+    $('journal').innerHTML = s.journal.slice(-30).reverse().join('<br>');
+  }
+  $('onglets').onclick = (e) => { const b = e.target.closest('button'); if (b) { choisi = +b.dataset.i; fiche(); } };
+
+  // ---------- commandes ----------
+  function pas() { if (!s.fini) { Sim.jouerTour(s); dessiner(); fiche(); } else arreter(); }
+  function arreter() { lecture = false; clearInterval(minuterie); $('bLecture').textContent = '▶︎ Lecture'; }
+  $('bLecture').onclick = () => { if (lecture) return arreter(); lecture = true; $('bLecture').textContent = '⏸ Pause'; minuterie = setInterval(pas, 1000 / +$('vitesse').value); };
+  $('vitesse').oninput = () => { if (lecture) { clearInterval(minuterie); minuterie = setInterval(pas, 1000 / +$('vitesse').value); } };
+  $('bTour').onclick = pas;
+  $('bNouvelle').onclick = () => { arreter(); nouvelle(); };
+  window.addEventListener('resize', () => s && dessiner());
+
+  // ---------- entraînement génétique (petit, dans le navigateur) ----------
+  // Pour chaque dirigeant : des génomes proches de sa personnalité (±0,25 : il garde son caractère),
+  // note = parties serrées (écart de score faible) + victoires réparties + durée raisonnable.
+  $('bEntrainer').onclick = () => {
+    arreter();
+    const cles = Object.keys(WebAI.DIRIGEANTS), sortie = $('entrainement');
+    let k = 0, ev = null, gen = 0; const GENS = 4;
+    const borner = (cle, g) => { const b = WebAI.DIRIGEANTS[cle].genes, r = {}; for (const x of WebAI.GENES) r[x] = Math.max(0, Math.min(1, Math.max(b[x] - 0.25, Math.min(b[x] + 0.25, g[x])))); return r; };
+    const fitness = (cle) => (genes, alea) => {
+      let note = 0;
+      for (let p = 0; p < 2; p++) {
+        const autres = cles.filter((x) => x !== cle).sort(() => alea() - 0.5).slice(0, 3);
+        const res = Sim.jouerMatch({ graine: alea.entier(1e6), tours_max: 120, mcts: 20, camps: [{ personnalite: cle, genes: borner(cle, genes) }, ...autres.map((x) => ({ personnalite: x, genes: profils[x] }))] });
+        const sc = res.camps.map((c) => c.score), moy = sc.reduce((a, b) => a + b) / sc.length;
+        const ecart = Math.sqrt(sc.reduce((a, b) => a + (b - moy) ** 2, 0) / sc.length) / (moy + 1);
+        const part = sc[0] / (moy + 1);                                   // ni écrasé ni écrasant : proche de 1
+        note += 1 - ecart - Math.abs(1 - part) + (res.tours > 60 ? 0.2 : 0);
+      }
+      return note / 2;
+    };
+    const suite = () => {
+      if (k >= cles.length) { sortie.innerHTML += '<br><b class="ok">Terminé : profils appliqués aux nouvelles parties.</b>'; nouvelle(); return; }
+      const cle = cles[k];
+      if (!ev) { ev = WebAI.creerEvolution({ taille: 6, graine: k + 1, elite: 2, fitness: fitness(cle), initiaux: [WebAI.DIRIGEANTS[cle].genes] }); gen = 0; }
+      const h = ev.etape(); gen++;
+      sortie.innerHTML = `${WebAI.DIRIGEANTS[cle].nom} — génération ${gen}/${GENS} : meilleure note ${h.meilleur.toFixed(3)} (moyenne ${h.moyenne.toFixed(3)})<br>` + Object.entries(profils).map(([c]) => `✔ ${WebAI.DIRIGEANTS[c].nom}`).join(' · ');
+      if (gen >= GENS) { profils[cle] = borner(cle, ev.meilleur); ev = null; k++; }
+      setTimeout(suite, 10);
+    };
+    sortie.textContent = 'Démarrage…'; setTimeout(suite, 10);
+  };
+
+  nouvelle();
+})();
+</script>
+</body>
+</html>
